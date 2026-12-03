@@ -10,12 +10,33 @@ import {
   getAllSettings,
   updateSettings,
   getSentTodayCount,
+  getWaSentTodayCount,
   serializeLead,
 } from './db.js';
 import { discoverLeads, normalizeWebsite } from './services/discovery.js';
 import { analyzeWebsite } from './services/scraper.js';
 import { generatePitchWithGemini } from './services/gemini.js';
 import { verifyMailer, sendLeadEmail } from './services/mailer.js';
+import {
+  normalizeWhatsAppNumber,
+  buildWhatsAppWebUrl,
+  sendWhatsAppDirect,
+  getWhatsAppStatus,
+  connectWhatsApp,
+  disconnectWhatsApp,
+  autoResumeWhatsAppIfLinked,
+} from './services/whatsapp.js';
+import {
+  getAutopilotState,
+  startAutopilot,
+  stopAutopilot,
+  autoBootAutopilot,
+} from './services/autopilot.js';
+import {
+  getFollowUpStats,
+  runDueFollowUps,
+  startFollowUpScheduler,
+} from './services/followups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -59,9 +80,11 @@ app.get('/api/leads', (_, res) => {
   const leads = rows.map(serializeLead);
   const settings = getAllSettings();
   const sentToday = getSentTodayCount();
+  const waSentToday = getWaSentTodayCount();
   const provider = settings.email_provider || 'resend';
   const mailerReady =
     provider === 'resend' ? Boolean(settings.resend_api_key) : Boolean(settings.smtp_pass);
+  const waStatus = getWhatsAppStatus();
 
   res.json({
     leads,
@@ -71,11 +94,70 @@ app.get('/api/leads', (_, res) => {
       sent: leads.filter((l) => l.status === 'sent').length,
       sentToday,
       dailyLimit: Number(settings.daily_send_limit || 25),
+      waSentToday,
+      dailyWaLimit: Number(settings.daily_wa_limit || 0),
       hasGeminiKey: Boolean(settings.gemini_api_key),
       emailProvider: provider,
       mailerReady,
+      waConnected: waStatus.status === 'connected',
+      hasWaCloud: Boolean(settings.wa_phone_number_id && settings.wa_access_token),
     },
   });
+});
+
+// WhatsApp Baileys QR linking & status routes
+app.get('/api/whatsapp/status', (_, res) => {
+  res.json(getWhatsAppStatus());
+});
+
+app.post('/api/whatsapp/connect', async (_, res) => {
+  try {
+    const status = await connectWhatsApp();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/whatsapp/disconnect', async (_, res) => {
+  try {
+    const status = await disconnectWhatsApp();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Full Autopilot campaign routes
+app.get('/api/autopilot/status', (_, res) => {
+  res.json(getAutopilotState());
+});
+
+app.post('/api/autopilot/start', (req, res) => {
+  try {
+    const state = startAutopilot(req.body || {});
+    res.json(state);
+  } catch (err) {
+    res.status(409).json({ error: err.message });
+  }
+});
+
+app.post('/api/autopilot/stop', (_, res) => {
+  res.json(stopAutopilot());
+});
+
+// 3-day automatic follow-ups status & manual trigger
+app.get('/api/followups/status', (_, res) => {
+  res.json(getFollowUpStats());
+});
+
+app.post('/api/followups/run', async (_, res) => {
+  try {
+    const result = await runDueFollowUps();
+    res.json({ ...result, stats: getFollowUpStats() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Auto-discover leads by niche + city
@@ -117,6 +199,7 @@ app.post('/api/leads/discover', async (req, res) => {
             ...scraped,
             name: scraped.name || lead.name,
             primary_email: lead.primary_email || scraped.primary_email,
+            primary_phone: lead.primary_phone || scraped.primary_phone,
           };
           const pitch = await generatePitchWithGemini({
             lead: merged,
@@ -128,24 +211,31 @@ app.post('/api/leads/discover', async (req, res) => {
           });
           db.prepare(`
             UPDATE leads
-            SET name = ?, emails = ?, primary_email = ?, socials = ?, audit_signals = ?,
-                raw_excerpt = ?, stage = ?, usp_summary = ?, pitch_angle = ?,
-                tone = 'short', subject = ?, body = ?, followup_body = ?,
+            SET name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
+                socials = ?, audit_signals = ?, raw_excerpt = ?, stage = ?,
+                fit_score = ?, fit_reason = ?, usp_summary = ?, pitch_angle = ?, tone = 'short',
+                subject = ?, body = ?, followup_body = ?, whatsapp_message = ?, whatsapp_followup = ?,
                 status = 'drafted', updated_at = datetime('now')
             WHERE id = ?
           `).run(
             merged.name,
             JSON.stringify(scraped.emails),
             merged.primary_email,
+            JSON.stringify(scraped.phones || []),
+            merged.primary_phone,
             JSON.stringify(scraped.socials),
             JSON.stringify(scraped.audit_signals),
             scraped.raw_excerpt,
             scraped.stage,
+            pitch.fit_score || 0,
+            pitch.fit_reason || '',
             pitch.usp_summary,
             pitch.pitch_angle,
             pitch.subject,
             pitch.body,
             pitch.followup_body,
+            pitch.whatsapp_message,
+            pitch.whatsapp_followup || '',
             lead.id
           );
         } catch {
@@ -169,11 +259,12 @@ app.post('/api/leads/analyze-all', async (req, res) => {
   try {
     const settings = getAllSettings();
     const rows = db
-      .prepare("SELECT * FROM leads WHERE status = 'discovered' OR primary_email = ''")
+      .prepare("SELECT * FROM leads WHERE status = 'discovered' OR primary_email = '' OR whatsapp_message = ''")
       .all();
 
     let analyzedCount = 0;
     let emailsFound = 0;
+    let phonesFound = 0;
 
     await Promise.allSettled(
       rows.map(async (row) => {
@@ -181,11 +272,13 @@ app.post('/api/leads/analyze-all', async (req, res) => {
           const lead = serializeLead(row);
           const scraped = await analyzeWebsite(lead.website);
           const primaryEmail = lead.primary_email || scraped.primary_email;
+          const primaryPhone = lead.primary_phone || scraped.primary_phone;
           const merged = {
             ...lead,
             ...scraped,
             name: scraped.name || lead.name,
             primary_email: primaryEmail,
+            primary_phone: primaryPhone,
           };
           const pitch = await generatePitchWithGemini({
             lead: merged,
@@ -198,9 +291,10 @@ app.post('/api/leads/analyze-all', async (req, res) => {
 
           db.prepare(`
             UPDATE leads
-            SET name = ?, emails = ?, primary_email = ?, socials = ?, audit_signals = ?,
-                raw_excerpt = ?, stage = ?, usp_summary = ?, pitch_angle = ?,
-                subject = ?, body = ?, followup_body = ?,
+            SET name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
+                socials = ?, audit_signals = ?, raw_excerpt = ?, stage = ?,
+                fit_score = ?, fit_reason = ?, usp_summary = ?, pitch_angle = ?, subject = ?, body = ?,
+                followup_body = ?, whatsapp_message = ?, whatsapp_followup = ?,
                 status = CASE WHEN status = 'sent' THEN 'sent' ELSE 'drafted' END,
                 updated_at = datetime('now')
             WHERE id = ?
@@ -208,26 +302,33 @@ app.post('/api/leads/analyze-all', async (req, res) => {
             merged.name,
             JSON.stringify(scraped.emails),
             primaryEmail,
+            JSON.stringify(scraped.phones || []),
+            primaryPhone,
             JSON.stringify(scraped.socials),
             JSON.stringify(scraped.audit_signals),
             scraped.raw_excerpt,
             scraped.stage,
+            pitch.fit_score || 0,
+            pitch.fit_reason || '',
             pitch.usp_summary,
             pitch.pitch_angle,
             pitch.subject,
             pitch.body,
             pitch.followup_body,
+            pitch.whatsapp_message,
+            pitch.whatsapp_followup || '',
             lead.id
           );
           analyzedCount++;
           if (primaryEmail) emailsFound++;
+          if (primaryPhone) phonesFound++;
         } catch {
           // continue other leads
         }
       })
     );
 
-    res.json({ ok: true, analyzedCount, emailsFound, totalAttempted: rows.length });
+    res.json({ ok: true, analyzedCount, emailsFound, phonesFound, totalAttempted: rows.length });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -286,6 +387,7 @@ app.post('/api/leads/:id/analyze', async (req, res) => {
       ...scraped,
       name: scraped.name || existing.name,
       primary_email: existing.primary_email || scraped.primary_email,
+      primary_phone: existing.primary_phone || scraped.primary_phone,
     };
 
     const pitch = await generatePitchWithGemini({
@@ -302,16 +404,22 @@ app.post('/api/leads/:id/analyze', async (req, res) => {
       SET name = ?,
           emails = ?,
           primary_email = ?,
+          phones = ?,
+          primary_phone = ?,
           socials = ?,
           audit_signals = ?,
           raw_excerpt = ?,
           stage = ?,
+          fit_score = ?,
+          fit_reason = ?,
           usp_summary = ?,
           pitch_angle = ?,
           tone = ?,
           subject = ?,
           body = ?,
           followup_body = ?,
+          whatsapp_message = ?,
+          whatsapp_followup = ?,
           status = CASE WHEN status = 'sent' THEN 'sent' ELSE 'drafted' END,
           updated_at = datetime('now')
       WHERE id = ?
@@ -319,16 +427,22 @@ app.post('/api/leads/:id/analyze', async (req, res) => {
       mergedLead.name,
       JSON.stringify(scraped.emails),
       mergedLead.primary_email,
+      JSON.stringify(scraped.phones || []),
+      mergedLead.primary_phone,
       JSON.stringify(scraped.socials),
       JSON.stringify(scraped.audit_signals),
       scraped.raw_excerpt,
       scraped.stage,
+      pitch.fit_score || 0,
+      pitch.fit_reason || '',
       pitch.usp_summary,
       pitch.pitch_angle,
       tone,
       pitch.subject,
       pitch.body,
       pitch.followup_body,
+      pitch.whatsapp_message,
+      pitch.whatsapp_followup || '',
       id
     );
 
@@ -361,22 +475,30 @@ app.post('/api/leads/:id/regenerate', async (req, res) => {
 
     db.prepare(`
       UPDATE leads
-      SET usp_summary = ?,
+      SET fit_score = ?,
+          fit_reason = ?,
+          usp_summary = ?,
           pitch_angle = ?,
           tone = ?,
           subject = ?,
           body = ?,
           followup_body = ?,
+          whatsapp_message = ?,
+          whatsapp_followup = ?,
           status = CASE WHEN status = 'sent' THEN 'sent' ELSE 'drafted' END,
           updated_at = datetime('now')
       WHERE id = ?
     `).run(
+      pitch.fit_score || 0,
+      pitch.fit_reason || '',
       pitch.usp_summary,
       pitch.pitch_angle,
       tone,
       pitch.subject,
       pitch.body,
       pitch.followup_body,
+      pitch.whatsapp_message,
+      pitch.whatsapp_followup || '',
       id
     );
 
@@ -393,7 +515,18 @@ app.patch('/api/leads/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'Lead not found.' });
 
-  const allowed = ['name', 'primary_email', 'subject', 'body', 'followup_body', 'niche', 'city'];
+  const allowed = [
+    'name',
+    'primary_email',
+    'primary_phone',
+    'subject',
+    'body',
+    'followup_body',
+    'whatsapp_message',
+    'whatsapp_followup',
+    'niche',
+    'city',
+  ];
   const sets = [];
   const vals = [];
   for (const key of allowed) {
@@ -482,6 +615,64 @@ app.post('/api/leads/:id/send', async (req, res) => {
   }
 });
 
+// Send WhatsApp outreach directly (Baileys linked session or Meta Cloud API; optional web fallback)
+app.post('/api/leads/:id/whatsapp', async (req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+  if (!row) return res.status(404).json({ error: 'Lead not found.' });
+
+  const rawPhone = (req.body?.phone || row.primary_phone || '').trim();
+  const phone = normalizeWhatsAppNumber(rawPhone);
+  const message = (req.body?.message || row.whatsapp_message || '').trim();
+  const mode = req.body?.mode === 'web' ? 'web' : 'direct';
+
+  if (phone.length < 10) {
+    return res.status(400).json({ error: 'Enter a valid WhatsApp phone number (e.g. 9876543210 or +91 9876543210).' });
+  }
+  if (!message) {
+    return res.status(400).json({ error: 'WhatsApp message cannot be empty.' });
+  }
+
+  const settings = getAllSettings();
+
+  if (mode === 'direct') {
+    const waLimit = Number(settings.daily_wa_limit || 0); // 0 = unlimited
+    const waToday = getWaSentTodayCount();
+    if (waLimit > 0 && waToday >= waLimit) {
+      return res.status(429).json({
+        error: `Daily WhatsApp limit reached (${waToday}/${waLimit}). Set cap to 0 in Settings for unlimited.`,
+      });
+    }
+
+    try {
+      const info = await sendWhatsAppDirect({ settings, phone, message });
+      db.prepare(
+        `INSERT INTO send_log (lead_id, channel, to_email, subject, status, message_id)
+         VALUES (?, 'whatsapp', ?, ?, 'sent', ?)`
+      ).run(id, `+${phone}`, message.slice(0, 72), info.messageId);
+
+      db.prepare(
+        `UPDATE leads
+         SET primary_phone = ?, whatsapp_message = ?, whatsapp_sent_at = datetime('now'),
+             status = 'sent', updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(phone, message, id);
+
+      const updated = serializeLead(db.prepare('SELECT * FROM leads WHERE id = ?').get(id));
+      return res.json({ ok: true, mode: info.provider, lead: updated, messageId: info.messageId });
+    } catch (err) {
+      db.prepare(
+        `INSERT INTO send_log (lead_id, channel, to_email, subject, status, error)
+         VALUES (?, 'whatsapp', ?, ?, 'failed', ?)`
+      ).run(id, `+${phone}`, message.slice(0, 72), err.message);
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  const waUrl = buildWhatsAppWebUrl(phone, message);
+  return res.json({ ok: true, mode: 'web', waUrl });
+});
+
 // Send history log
 app.get('/api/logs', (_, res) => {
   const logs = db
@@ -500,6 +691,17 @@ if (fs.existsSync(distDir)) {
   });
 }
 
+process.on('uncaughtException', (err) => {
+  console.error('[Kiks Outreach] Caught unhandled exception (kept alive):', err?.message || err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Kiks Outreach] Caught unhandled rejection (kept alive):', reason);
+});
+
 app.listen(PORT, '127.0.0.1', () => {
   console.log(`Kiks Outreach API listening on http://127.0.0.1:${PORT}`);
+  autoResumeWhatsAppIfLinked();
+  startFollowUpScheduler();
+  autoBootAutopilot();
 });

@@ -116,6 +116,49 @@ function extractEmails(text, siteDomain = '') {
   return cleaned;
 }
 
+/** Extract & normalize WhatsApp-ready phone numbers (prefers wa.me, tel:, and +91 mobile numbers) */
+function extractPhones(rawHtml, visibleText) {
+  const seen = new Set();
+  const ordered = [];
+
+  const addDigits = (raw, isWa = false) => {
+    let digits = String(raw || '').replace(/\D+/g, '');
+    if (digits.startsWith('0') && digits.length === 11) {
+      digits = `91${digits.slice(1)}`;
+    } else if (digits.length === 10 && /^[6-9]/.test(digits)) {
+      digits = `91${digits}`;
+    }
+    // Valid international mobile length: 11-14 digits; reject bogus repeating/year patterns
+    if (digits.length < 10 || digits.length > 14) return;
+    if (/^(\d)\1{7,}$/.test(digits)) return;
+    if (seen.has(digits)) return;
+    seen.add(digits);
+    ordered.push({ digits, isWa });
+  };
+
+  // 1. Direct WhatsApp links (highest confidence)
+  const waRe = /(?:wa\.me\/|api\.whatsapp\.com\/send\?[^"'\s]*phone=)(\+?\d{10,15})/gi;
+  let m;
+  while ((m = waRe.exec(rawHtml)) !== null) {
+    addDigits(m[1], true);
+  }
+
+  // 2. tel: links
+  const telRe = /href=["']tel:([^"']+)["']/gi;
+  while ((m = telRe.exec(rawHtml)) !== null) {
+    addDigits(m[1], false);
+  }
+
+  // 3. Visible Indian mobile numbers (+91 XXXXX XXXXX or +91-XXXXXXXXXX)
+  const visibleRe = /(?:\+91[\s.-]?|91[\s.-])[6-9]\d{4}[\s.-]?\d{5}\b/g;
+  while ((m = visibleRe.exec(visibleText)) !== null) {
+    addDigits(m[0], false);
+  }
+
+  ordered.sort((a, b) => (a.isWa === b.isWa ? 0 : a.isWa ? -1 : 1));
+  return ordered.map((x) => x.digits).slice(0, 5);
+}
+
 /** Fallback: check public web index for "@domain.com" if the website itself hides emails */
 async function findDomainEmailsOnWeb(domain) {
   try {
@@ -198,19 +241,32 @@ export async function analyzeWebsite(websiteUrl) {
     subpageCandidates.add(`${base}${p}`);
   }
 
-  // Technical & UX audit signals
+  // Technical, UX, brand, media & SEO/GEO audit signals matched to Kiks Studios' core services
   const auditSignals = [];
   if (!ogTitle || !ogImage) {
-    auditSignals.push('Missing OpenGraph link preview cards (og:title / og:image) for WhatsApp & Instagram DM shares');
+    auditSignals.push('Missing OpenGraph social preview cards (og:title / og:image) when links are shared');
   }
   if (!metaDesc) {
-    auditSignals.push('Missing meta description tag (reduces Google & AI search visibility)');
+    auditSignals.push('Missing meta description tag — weakens Google SEO & AI search (ChatGPT/Perplexity) visibility');
   }
-  if (!socials.whatsapp && !/whatsapp/i.test(home.html)) {
-    auditSignals.push('No WhatsApp quick-capture or automated chat flow detected on the site');
+  if (!/application\/ld\+json/i.test(home.html)) {
+    auditSignals.push('No structured JSON-LD schema markup detected (SEO & GEO visibility opportunity)');
   }
   if (home.ms > 2200) {
-    auditSignals.push(`Slow initial server response (${home.ms}ms)`);
+    auditSignals.push(`Slow initial page load (${home.ms}ms) — room for a faster custom Next.js/Framer web build`);
+  }
+  if (/wixstatic\.com|wix\.com/i.test(home.html)) {
+    auditSignals.push('Built on a basic Wix template — strong opportunity for a custom Figma + Next.js/Framer website');
+  } else if (/godaddy|wsimg\.com|carrd\.co|weebly\.com|blogspot\.com/i.test(home.html)) {
+    auditSignals.push('Running on a basic DIY site builder — needs a proper custom brand website & identity polish');
+  } else if (/wp-content\/themes/i.test(home.html)) {
+    auditSignals.push('Running on a standard WordPress template — room for modern custom design, UI & faster performance');
+  }
+  if (!socials.instagram) {
+    auditSignals.push('No Instagram feed/link highlighted on homepage — strong opportunity for monthly reels & visual media support');
+  }
+  if (!/<video\b/i.test(home.html) && !/youtube\.com|vimeo\.com|reels/i.test(home.html)) {
+    auditSignals.push('No campaign video or short-form reels showcased on homepage — opportunity for brand films & product shoots');
   }
 
   let missingAltCount = 0;
@@ -240,7 +296,7 @@ export async function analyzeWebsite(websiteUrl) {
   let stage = 'Live Store / Brand';
   if (/waitlist|coming soon|launching soon|join the founding|early access/i.test(bodyText)) {
     stage = 'Pre-Launch / Waitlist';
-    auditSignals.push('Pre-launch waitlist stage — strong window for launch site polish, shoot & WhatsApp waitlist automation');
+    auditSignals.push('Pre-launch waitlist stage — strong window for brand identity polish, custom launch website, and launch shoot/reels');
   }
 
   // Check if homepage already yielded a same-domain email; still crawl contact/about in parallel for better intel
@@ -261,6 +317,7 @@ export async function analyzeWebsite(websiteUrl) {
   }
 
   let emails = extractEmails(rawEmailSources.join('\n'), siteDomain);
+  const phones = extractPhones(rawEmailSources.join('\n'), `${bodyText}\n${subText}`);
 
   // If website hid emails behind JS/forms, search publicly indexed "@domain.com" addresses
   if (emails.length === 0) {
@@ -286,6 +343,8 @@ export async function analyzeWebsite(websiteUrl) {
     stage,
     emails,
     primary_email: emails[0] || '',
+    phones,
+    primary_phone: phones[0] || '',
     socials,
     audit_signals: auditSignals,
     raw_excerpt: combinedExcerpt.slice(0, 4000),

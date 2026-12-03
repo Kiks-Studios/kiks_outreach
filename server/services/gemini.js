@@ -1,21 +1,21 @@
 const TONE_INSTRUCTIONS = {
-  short: `Write a compelling, high-taste founder-to-founder email (120-150 words).
-Structure for maximum readability (short 1-2 sentence paragraphs with clean line breaks):
-1. Pattern-interrupt opener: reference ONE concrete detail, product, or positioning line directly from their website so they instantly know this isn't a mass blast.
-2. Sharp insight: politely point out 1 real opportunity or gap from their live site audit findings and explain in plain English why fixing it matters for conversions or brand perception.
-3. Tailored KiksStudios pitch: introduce KiksStudios LLP (Bengaluru — "one team, camera to code") with 3 crisp, scannable dash points tailored specifically to THIS brand's exact niche/stage (connecting shoots/reels, editorial web/brand sprints, and WhatsApp/AI automation to their real workflow).
-4. Trust + low-friction close: mention direct execution + staged payments, and offer to send 2-3 quick custom ideas tailored to their brand (or hop on a quick 10-min call).`,
+  short: `Write a natural, human founder-to-founder email (95-130 words) that reads like Bhumith actually typed it himself, not an AI sales template.
+Structure:
+1. Natural opener: mention one genuine thing you noticed on their website in plain, everyday words (no over-the-top flattery or marketing buzzwords).
+2. One honest observation: point out 1 simple, real gap from their site (like a template layout, slow load, missing shoots/reels, or SEO/Google & AI search visibility) the way a helpful peer would mention it.
+3. Brief, grounded intro to Kiks Studios (www.kiksstudios.com): explain in 2-3 clean lines what we actually do that fits them (custom websites designed in Figma & built in Next.js/Framer, on-site shoots & monthly reels, 2-week brand/packaging sprints, built-in SEO & GEO — only mention workflow/AI automation briefly if truly relevant). Mention they can start with just one piece, pay in stages, and keep all files/code.
+4. Casual, zero-pressure close: ask a simple, human question (like "Are you guys already sorted on this, or worth a quick chat this week?"). NEVER use "Would you be open to..." or "Here is how we could partner".`,
 
-  visual: `Write a creative, visually compelling pitch (130-165 words) focused on lookbook shoots, drop films, monthly reels, packaging, and editorial web polish.
-Lead with a genuine observation about their brand's aesthetic/products, highlight how keeping shoots, reels, and web craft under one Bengaluru studio eliminates slow vendor handoffs, include 3 crisp tailored dash points for their next campaign/drop, and close with an intriguing offer to share 2-3 creative concepts.`,
+  visual: `Write a natural, human founder email (105-140 words) centered on Kiks Studios' photo/video shoots, monthly reels (8-12/month), and 2-week brand & packaging sprints.
+Start with one genuine detail about their products/aesthetic, mention in plain language how having one small team handle shoots, reels, and the website saves chasing multiple vendors, and end with a simple, human question instead of a salesy CTA.`,
 
-  tech: `Write a sharp, consultative pitch (130-165 words) leading with a real technical/UX audit finding from their website (e.g., missing OpenGraph preview cards on WhatsApp/IG shares, lack of WhatsApp lead/order automation, pre-launch site polish).
-Explain the business impact honestly and respectfully, then show in 3 tailored dash points how KiksStudios LLP upgrades their web build + automates customer/waitlist flows with custom WhatsApp/AI agents—ending with a zero-pressure offer to send a quick teardown or chat for 10 mins.`,
+  tech: `Write a natural, peer-to-peer founder email (105-140 words) leading with one concrete website, speed, or SEO/GEO observation from their live site.
+Keep it respectful and matter-of-fact (never lecturing), briefly explain how Kiks Studios designs in Figma and builds fast custom Next.js/Framer sites with Google SEO & AI search (ChatGPT/Perplexity) built in, and close with a simple, low-pressure question.`,
 };
 
 /**
- * Use Gemini API to analyze a lead's USP and generate an engaging, scroll-stopping
- * personalized cold email + 3-day follow-up.
+ * Use Gemini API to analyze a lead's USP and generate genuinely human-sounding
+ * cold emails, WhatsApp texts, and 3-day follow-ups grounded in Kiks Studios' core services.
  */
 export async function generatePitchWithGemini({
   lead,
@@ -31,10 +31,10 @@ export async function generatePitchWithGemini({
 
   const toneRule = TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.short;
 
-  const prompt = `You are writing an engaging, high-reply-rate outreach email on behalf of ${senderName}, Co-Founder of KiksStudios LLP (www.kiksstudios.com).
-Your goal is to write an email so specific, sharp, and visually easy to scan that a busy founder actually stops and reads every line instead of archiving it.
+  const prompt = `You are writing on behalf of ${senderName}, Co-Founder of Kiks Studios (www.kiksstudios.com) in Bengaluru.
+Your #1 priority is making every message sound 100% HUMAN-WRITTEN — like a real, grounded 20-something studio founder messaging another founder directly. It must NOT read like a cold-outreach template or AI-generated sales pitch.
 
-OUR STUDIO PROFILE:
+OUR STUDIO PROFILE (FROM WWW.KIKSSTUDIOS.COM):
 ${studioProfile}
 
 TARGET LEAD DATA:
@@ -47,30 +47,58 @@ ${(lead.audit_signals || []).map((s) => `  * ${s}`).join('\n') || '  * None flag
 - Scraped Website Copy:
 ${(lead.raw_excerpt || '').slice(0, 3400)}
 
-WRITING RULES:
-1. Extract a crisp 1-2 sentence "usp_summary" explaining what this brand sells and its unique edge.
-2. Write a 1 sentence "pitch_angle" explaining the strongest reason KiksStudios LLP fits them right now.
-3. Write a natural, polished "subject" line in proper Title Case or Sentence Case (4-8 words, never all-lowercase, never spammy punctuation like "!!!" or "FREE"). Make it feel personal to ${lead.name}.
-4. Write the cold email "body":
+IDEAL CLIENT PROFILE (ICP) TO QUALIFY:
+- HIGH FIT (score 70-100): Early-stage or growing brands, new D2C labels, startups, boutiques, cafes, studios, event organizers, or founders who are just starting out, have a basic/template/unfinished/pre-launch website, need photo/video shoots & monthly reels, need branding/packaging, or have weak SEO/GEO.
+- MEDIUM FIT (score 50-69): Established small/mid-size brand that still has clear opportunities for a custom website upgrade, ongoing monthly reels/media shoots, brand refresh, or SEO/GEO.
+- LOW FIT / DISQUALIFY (score 0-49): News sites, magazines, blogs, D2C directories/listicles, competing web/marketing/design agencies, marketplaces, or massive enterprises that clearly don't hire boutique studios.
+
+STRICT ANTI-AI & HUMAN-VOICE RULES (CRITICAL):
+- NEVER use em-dashes ("—") or en-dashes ("–") anywhere in WhatsApp texts, and avoid them in emails too. Use normal commas and periods like real people type.
+- BANNED COLD-OUTREACH CLICHÉS (NEVER USE ANY OF THESE):
+  * "I hope this email finds you well" / "I stumbled upon" / "I spotted your"
+  * "We help [X] brands do [Y]" (biggest cold-text giveaway!)
+  * "Would you be open to..." / "Here is how we could partner" / "gearing up for"
+  * "elevate" / "synergy" / "take your brand to the next level" / "digital presence" / "seamless" / "compelling" / "tailored concepts" / "zero strings attached" / "no pressure at all"
+  * Over-excited exclamation marks ("Hi Team! Loved your concept!") — use at most 0 or 1 exclamation mark total.
+- SERVICE FOCUS: Keep 80%+ focused on Kiks Studios' core pillars from www.kiksstudios.com (custom websites in Figma + Next.js/Framer, photo/video shoots & monthly reels, 2-week brand & packaging sprints, and built-in SEO & GEO). NEVER make WhatsApp automation the main topic, hook, or CTA.
+- CAPITALIZATION: Keep clean, normal sentence capitalization (never sloppy all-lowercase, never robotic Title Case inside sentences).
+
+OUTPUT INSTRUCTIONS:
+1. "fit_score" (0-100 integer) and 1-sentence "fit_reason".
+2. "usp_summary" (1-2 crisp sentences on what the brand makes/sells).
+3. "pitch_angle" (1 sentence on the strongest Kiks Studios service fit for them).
+4. "subject": Natural 3-6 word subject line that looks like a real person emailed them (e.g. "Quick question about ${lead.name}", "${lead.name} website + shoots", "Note on ${lead.name}"). No hype, no colon formulas.
+5. "body" (Cold Email):
    - ${toneRule}
-   - STRICT CAPITALIZATION & GRAMMAR: Use clean, professional capitalization throughout every sentence, greeting, brand name (e.g. KiksStudios LLP, WhatsApp, Instagram, Bengaluru), and sign-off. NEVER write in all-lowercase texting style.
-   - Use generous whitespace (short paragraphs, max 2 lines each) so it looks effortless to read on both phone and desktop.
-   - NEVER use robotic corporate clichés ("I hope this email finds you well", "I stumbled upon your website", "synergy", "take your brand to the next level", "revolutionize", "unlock your potential").
-   - Sound like a sharp, polished young founder in Bengaluru writing peer-to-peer.
-   - Sign off cleanly with exact capitalization as:
+   - Short paragraphs (1-2 sentences each). No robotic bullet-point essays — if listing 2-3 services, weave them cleanly or use brief plain lines.
+   - Sign off cleanly as:
      Best,
      ${senderName}
-     Co-Founder, KiksStudios LLP
+     Kiks Studios
      www.kiksstudios.com
-5. Write a punchy 40-55 word "followup_body" in proper capitalization to send 3 days later in the same thread, offering a concrete mini-deliverable (like a 1-page visual/automation concept for their brand).
+6. "followup_body" (3-Day Email Follow-Up, 30-45 words):
+   - Sound like a normal person replying in the same thread 3 days later. Short, polite, zero sales pitch. Example vibe: "Hey, just bumping this in case it got buried this week. Happy to share a couple of quick notes on your site or upcoming shoots if it's useful. Otherwise totally fine, wishing you guys a great launch."
+7. "whatsapp_message" (30-50 words MAX — MUST READ LIKE A REAL WHATSAPP TEXT, NOT A COLD PITCH):
+   - Imagine Bhumith typing this on his phone in 15 seconds.
+   - Start simply with "Hey," or "Hi ${lead.name} team," (no cheesy excitement).
+   - Mention ONE specific, genuine thing you saw on their site.
+   - Introduce yourself simply in one short line ("I'm Bhumith from Kiks Studios, www.kiksstudios.com —" -> wait, NO em-dash! Use a comma/period: "I'm Bhumith from Kiks Studios (www.kiksstudios.com). We do shoots, branding, and custom websites for growing brands.").
+   - End with a simple, natural human question like "Are you guys already sorted on your website and shoots, or still looking for help with that?" or "Are you planning any shoots or site updates for the next drop?"
+   - NO bullet points, NO em-dashes, NO "We help D2C brands...", NO "Would you be open to...".
+8. "whatsapp_followup" (18-30 words MAX — 3-day follow-up text):
+   - Super natural, human 1-2 line nudge. Example vibe: "Hey, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website."
 
 Return ONLY valid JSON with exact keys:
 {
+  "fit_score": 82,
+  "fit_reason": "...",
   "usp_summary": "...",
   "pitch_angle": "...",
   "subject": "...",
   "body": "...",
-  "followup_body": "..."
+  "followup_body": "...",
+  "whatsapp_message": "...",
+  "whatsapp_followup": "..."
 }`;
 
   async function callModel(targetModel) {
@@ -84,7 +112,7 @@ Return ONLY valid JSON with exact keys:
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
-          temperature: 0.78,
+          temperature: 0.72,
           responseMimeType: 'application/json',
         },
       }),
@@ -108,50 +136,79 @@ Return ONLY valid JSON with exact keys:
   const cleaned = rawText.replace(/^```json\s*|\s*```$/g, '').trim();
   const parsed = JSON.parse(cleaned);
 
-  const fixCaps = (text) =>
-    String(text || '')
+  const fixCaps = (text, stripEmDash = false) => {
+    let out = String(text || '')
       .trim()
       .replace(/^([a-z])/, (_, c) => c.toUpperCase())
       .replace(/\bbest,/gi, 'Best,')
       .replace(/\bd bhumith\b/gi, senderName)
-      .replace(/\bkiksstudios llp\b/gi, 'KiksStudios LLP')
-      .replace(/\bkiksstudios\b/gi, 'KiksStudios')
+      .replace(/\bkiksstudios llp\b/gi, 'Kiks Studios')
+      .replace(/\bkiks studios\b/gi, 'Kiks Studios')
+      .replace(/(?<!www\.)\bkiksstudios\b(?!\.com)/gi, 'Kiks Studios')
+      .replace(/www\.kiksstudios\.com/gi, 'www.kiksstudios.com')
       .replace(/\bwhatsapp\b/gi, 'WhatsApp')
       .replace(/\binstagram\b/gi, 'Instagram')
       .replace(/\bbengaluru\b/gi, 'Bengaluru');
+    if (stripEmDash) {
+      out = out
+        .replace(/\s*[—–]\s*/g, ', ')
+        .replace(/,\s*,/g, ',');
+    }
+    return out;
+  };
+
+  const rawScore = Number(parsed.fit_score);
+  const fitScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 70;
 
   return {
+    fit_score: fitScore,
+    fit_reason: fixCaps(parsed.fit_reason || 'Evaluated by Gemini ICP filter.'),
     usp_summary: fixCaps(parsed.usp_summary),
     pitch_angle: fixCaps(parsed.pitch_angle),
-    subject: fixCaps(parsed.subject),
-    body: fixCaps(parsed.body),
-    followup_body: fixCaps(parsed.followup_body),
+    subject: fixCaps(parsed.subject, true),
+    body: fixCaps(parsed.body, true),
+    followup_body: fixCaps(parsed.followup_body, true),
+    whatsapp_message: fixCaps(parsed.whatsapp_message, true),
+    whatsapp_followup: fixCaps(
+      parsed.whatsapp_followup ||
+        `Hey, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`,
+      true
+    ),
     used_ai: true,
   };
 }
 
 function buildFallbackPitch({ lead, senderName, tone }) {
   const brand = lead.name || lead.domain;
-  const firstAudit = (lead.audit_signals || [])[0] || '';
+  const signals = lead.audit_signals || [];
+  const firstAudit = signals[0] || '';
+  const score = Math.min(95, 50 + signals.length * 14);
   const auditHook = firstAudit
-    ? `One honest detail I spotted while browsing ${lead.domain}: ${firstAudit.charAt(0).toLowerCase() + firstAudit.slice(1)}. Fixing small friction points like that usually pays off immediately when buyers share links or land from Instagram.`
-    : `Checking out ${lead.domain}, you’ve got a strong product direction—and pairing that with faster, tighter launch execution can make every upcoming drop hit much harder.`;
+    ? `One small thing I noticed on ${lead.domain} is ${firstAudit.charAt(0).toLowerCase() + firstAudit.slice(1)}.`
+    : `Really liked the product direction you are building on ${lead.domain}.`;
 
   const angleLine =
     tone === 'visual'
-      ? 'shoots, campaign reels, and brand polish'
+      ? 'shoots, monthly reels, and brand sprints'
       : tone === 'tech'
-        ? 'editorial web builds and WhatsApp AI automation'
-        : 'shoots, web craft, and WhatsApp AI automation';
+        ? 'custom Figma + Next.js/Framer websites with built-in SEO & GEO'
+        : 'branding, custom websites, and photo/video shoots';
 
   return {
+    fit_score: score,
+    fit_reason:
+      signals.length > 0
+        ? `Detected ${signals.length} website, brand, media, or SEO/GEO opportunities (${firstAudit}).`
+        : 'Add your Gemini API key in Settings for deeper AI ICP qualification.',
     usp_summary: `${brand} (${lead.stage || 'Brand'}) — add your Gemini API key in Settings for deep AI USP extraction from scraped copy.`,
     pitch_angle: firstAudit
-      ? `Lead with real site audit observation (${firstAudit}) + KiksStudios' one-team camera-to-code pitch.`
-      : `Pitch KiksStudios LLP's unified Bengaluru execution (${angleLine}) without vendor handoffs.`,
-    subject: `Quick idea for ${brand}'s next launch`,
-    body: `Hi ${brand} team,\n\nSpent a few minutes exploring ${lead.domain}—really liked the direction you’re building with ${brand}.\n\n${auditHook}\n\nI’m ${senderName}, Co-Founder at KiksStudios LLP (www.kiksstudios.com) here in Bengaluru. Instead of making brands juggle separate agencies, we run everything with one small team—camera to code:\n- Shoots & Reels: Fast-turnaround lookbook stills, films, and monthly reels.\n- Brand & Web Craft: Custom editorial storefronts, drop pages, and 2-week brand sprints.\n- WhatsApp & AI Automation: Agents that handle sizing, waitlist, and order queries 24/7.\n\nNo agency handoffs—the people you talk to are the ones building, and you pay in stages.\n\nWant me to send over 2–3 quick tailored ideas for ${brand}, or open to a 10-min chat this week?\n\nBest,\n${senderName}\nCo-Founder, KiksStudios LLP\nwww.kiksstudios.com`,
-    followup_body: `Hi ${brand} team,\n\nBumping this once in case it got buried in the week. Happy to put together a quick 1-page visual + WhatsApp automation concept tailored to ${lead.domain}—zero strings attached. Should I send it across?\n\nBest,\n${senderName}`,
+      ? `Lead with real site audit observation (${firstAudit}) + Kiks Studios' one-team execution (${angleLine}).`
+      : `Pitch Kiks Studios' unified studio execution (${angleLine}) without agency handoffs.`,
+    subject: `Quick question about ${brand}`,
+    body: `Hi ${brand} team,\n\nSpent a few minutes on ${lead.domain} earlier and really liked what you are putting together. ${auditHook}\n\nI'm ${senderName} from Kiks Studios (www.kiksstudios.com). We are a small studio handling branding, custom websites (Figma + Next.js/Framer with SEO & GEO built in), and monthly photo/video shoots under one team, so you don't have to chase different vendors. You can start with just one piece, pay in stages, and keep all the files and code.\n\nAre you guys already sorted on your website and upcoming shoots, or worth a quick 10-minute chat this week?\n\nBest,\n${senderName}\nKiks Studios\nwww.kiksstudios.com`,
+    followup_body: `Hi ${brand} team,\n\nJust bumping this in case it got buried this week. Happy to share a couple of quick notes on ${lead.domain} or your upcoming content if that is useful. Otherwise totally fine, wishing you guys a great month.\n\nBest,\n${senderName}`,
+    whatsapp_message: `Hey, checked out ${lead.domain} earlier and really liked what you are building with ${brand}. I'm ${senderName} from Kiks Studios (www.kiksstudios.com). We do shoots, branding, and custom websites for growing brands. Are you guys already sorted on your site and content, or still looking for help with that?`,
+    whatsapp_followup: `Hey, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`,
     used_ai: false,
   };
 }

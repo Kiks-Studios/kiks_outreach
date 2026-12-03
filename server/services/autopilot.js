@@ -1,0 +1,538 @@
+import {
+  db,
+  getAllSettings,
+  updateSettings,
+  getSentTodayCount,
+  getWaSentTodayCount,
+  serializeLead,
+} from '../db.js';
+import { discoverLeads } from './discovery.js';
+import { analyzeWebsite } from './scraper.js';
+import { generatePitchWithGemini } from './gemini.js';
+import { sendLeadEmail } from './mailer.js';
+import { sendWhatsAppDirect, getWhatsAppStatus, onWhatsAppConnected } from './whatsapp.js';
+import { getFollowUpStats, runDueFollowUps } from './followups.js';
+
+const EXTRA_NICHES = [
+  'new streetwear clothing brand',
+  'emerging D2C fashion label',
+  'homegrown skincare brand',
+  'boutique cafe coffee roaster',
+  'independent jewelry label',
+  'new fitness studio gym',
+  'emerging lifestyle D2C startup',
+];
+
+const runtime = {
+  running: false,
+  abort: false,
+  phase: 'idle',
+  round: 0,
+  queryCursor: 0,
+  emailBackoffUntil: 0,
+  config: {
+    niche: 'new clothing brand',
+    city: 'Bengaluru',
+    limit: 8,
+    tone: 'short',
+    minFitScore: 60,
+    sendEmail: true,
+    sendWhatsApp: true,
+    includeExisting: true,
+    continuous: true,
+    delaySeconds: 30,
+  },
+  stats: {
+    rounds: 0,
+    discovered: 0,
+    analyzed: 0,
+    qualified: 0,
+    disqualified: 0,
+    emailsSent: 0,
+    waSent: 0,
+    skipped: 0,
+    errors: 0,
+  },
+  logs: [],
+};
+
+function log(level, message) {
+  const entry = {
+    time: new Date().toLocaleTimeString('en-IN', { hour12: false }),
+    level,
+    message,
+  };
+  runtime.logs.unshift(entry);
+  if (runtime.logs.length > 200) runtime.logs.pop();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function getAutopilotState() {
+  return {
+    running: runtime.running,
+    phase: runtime.phase,
+    round: runtime.round,
+    config: runtime.config,
+    stats: runtime.stats,
+    logs: runtime.logs.slice(0, 80),
+    whatsapp: getWhatsAppStatus(),
+    followups: getFollowUpStats(),
+  };
+}
+
+export function stopAutopilot() {
+  runtime.abort = true;
+  updateSettings({ autopilot_enabled: 'false' });
+  log('warn', 'Stop requested — finishing current step and pausing Autopilot.');
+  return getAutopilotState();
+}
+
+function loadSavedConfig() {
+  const settings = getAllSettings();
+  if (!settings.autopilot_config) return {};
+  try {
+    return JSON.parse(settings.autopilot_config);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Zero-touch auto-boot: automatically resumes continuous Autopilot on server start
+ * and whenever WhatsApp reconnects — no manual click required.
+ */
+export function autoBootAutopilot() {
+  onWhatsAppConnected(() => {
+    const settings = getAllSettings();
+    if (settings.autopilot_enabled !== 'false' && !runtime.running) {
+      log('ok', 'WhatsApp connected — waking Autopilot automatically.');
+      startAutopilot(loadSavedConfig());
+    }
+  });
+
+  setTimeout(() => {
+    const settings = getAllSettings();
+    if (settings.autopilot_enabled === 'false') {
+      log('info', 'Autopilot is paused by user setting. Click Start to resume.');
+      return;
+    }
+    if (!runtime.running) {
+      log('info', 'Zero-touch auto-boot active — starting autonomous outreach loop automatically.');
+      startAutopilot(loadSavedConfig());
+    }
+  }, 6000);
+}
+
+/**
+ * Full Continuous Autonomous Hunter:
+ * - Hunts early-stage brands needing websites, media/reels, or AI automation
+ * - Qualifies every lead via Gemini ICP score (skips blogs, directories, agencies, giants)
+ * - Strictly enforces 25/day email cap to keep kiksstudios.com out of spam
+ * - Runs WhatsApp with NO daily cap (continuously finding & messaging fresh qualified leads)
+ */
+export function startAutopilot(userConfig = {}) {
+  if (runtime.running) {
+    return getAutopilotState();
+  }
+
+  runtime.config = {
+    ...runtime.config,
+    ...userConfig,
+    limit: Math.min(Math.max(Number(userConfig.limit ?? runtime.config.limit) || 8, 1), 20),
+    minFitScore: Math.min(Math.max(Number(userConfig.minFitScore ?? runtime.config.minFitScore) || 60, 0), 95),
+    delaySeconds: Math.min(Math.max(Number(userConfig.delaySeconds ?? runtime.config.delaySeconds) || 30, 5), 180),
+    continuous: Boolean(userConfig.continuous ?? runtime.config.continuous),
+  };
+
+  updateSettings({
+    autopilot_enabled: 'true',
+    autopilot_config: JSON.stringify(runtime.config),
+  });
+
+  runAutopilotLoop().catch((err) => {
+    log('err', `Autopilot fatal error: ${err.message}`);
+    runtime.running = false;
+    runtime.phase = 'idle';
+  });
+
+  return getAutopilotState();
+}
+
+async function runAutopilotLoop() {
+  const cfg = runtime.config;
+  runtime.running = true;
+  runtime.abort = false;
+  runtime.round = 0;
+  runtime.stats = {
+    rounds: 0,
+    discovered: 0,
+    analyzed: 0,
+    qualified: 0,
+    disqualified: 0,
+    emailsSent: 0,
+    waSent: 0,
+    skipped: 0,
+    errors: 0,
+  };
+
+  log(
+    'info',
+    `Autopilot launched (${cfg.continuous ? 'CONTINUOUS HUNTER' : 'SINGLE RUN'}) — Min ICP Fit: ${cfg.minFitScore}/100 | Email cap: 25/day | WhatsApp: UNLIMITED`
+  );
+
+  while (!runtime.abort) {
+    const settings = getAllSettings();
+    const waStatus = getWhatsAppStatus();
+    const waReady =
+      waStatus.status === 'connected' ||
+      Boolean(settings.wa_phone_number_id && settings.wa_access_token);
+    const provider = settings.email_provider || 'resend';
+    const emailConfigured =
+      provider === 'resend' ? Boolean(settings.resend_api_key) : Boolean(settings.smtp_pass);
+    const emailReady = emailConfigured && Date.now() >= runtime.emailBackoffUntil;
+
+    // If neither channel can send yet (e.g. waiting for WhatsApp QR scan or Resend DNS verification),
+    // stay alive in low-CPU standby and auto-resume the moment either channel comes online.
+    if (!waReady && !emailReady) {
+      runtime.phase = 'standby — waiting for WhatsApp link or verified Email domain (auto-checking every 20s)';
+      for (let s = 0; s < 20 && !runtime.abort; s++) {
+        await sleep(1000);
+        const liveWa = getWhatsAppStatus();
+        if (liveWa.status === 'connected') break;
+      }
+      continue;
+    }
+
+    runtime.round++;
+    runtime.stats.rounds = runtime.round;
+
+    // 0. Automatically process any due 3-day Email & WhatsApp follow-ups first
+    if (settings.auto_followup_enabled !== 'false') {
+      const fuStats = getFollowUpStats();
+      if ((waReady && fuStats.dueWa > 0) || (emailReady && fuStats.dueEmail > 0)) {
+        runtime.phase = `Round ${runtime.round}: sending due 3-day follow-ups`;
+        await runDueFollowUps({ onLog: log });
+      }
+    }
+
+    // Rotate base niche + early-stage search templates across rounds
+    const baseNiche =
+      runtime.round === 1 || !cfg.continuous
+        ? cfg.niche || 'new clothing brand'
+        : runtime.round <= 4
+          ? cfg.niche || EXTRA_NICHES[runtime.round % EXTRA_NICHES.length]
+          : EXTRA_NICHES[(runtime.round - 1) % EXTRA_NICHES.length];
+
+    runtime.phase = `Round ${runtime.round}: hunting early-stage leads ("${baseNiche}")`;
+    const targetIds = new Set();
+
+    // 1. Discover fresh early-stage brands
+    try {
+      const found = await discoverLeads({
+        query: baseNiche,
+        city: (cfg.city || '').trim(),
+        limit: cfg.limit,
+        serperApiKey: settings.serper_api_key,
+        queryIndex: runtime.queryCursor++,
+      });
+
+      const insert = db.prepare(`
+        INSERT OR IGNORE INTO leads (name, website, domain, niche, city, raw_excerpt, status)
+        VALUES (?, ?, ?, ?, ?, ?, 'discovered')
+      `);
+
+      let newCount = 0;
+      for (const item of found) {
+        const res = insert.run(
+          item.name,
+          item.website,
+          item.domain,
+          baseNiche,
+          (cfg.city || '').trim(),
+          item.snippet
+        );
+        if (res.changes > 0) newCount++;
+        const row = db.prepare('SELECT id, status, whatsapp_sent_at FROM leads WHERE website = ?').get(item.website);
+        if (row && row.status !== 'skipped' && (row.status !== 'sent' || !row.whatsapp_sent_at)) {
+          targetIds.add(row.id);
+        }
+      }
+      runtime.stats.discovered += newCount;
+      log('ok', `[Round ${runtime.round}] Query found ${found.length} sites (${newCount} brand-new).`);
+    } catch (err) {
+      runtime.stats.errors++;
+      log('err', `Discovery error: ${err.message}`);
+    }
+
+    // 2. Include unsent leads already in queue (so leads discovered before WA/Email came online get contacted automatically)
+    if (cfg.includeExisting) {
+      const pendingRows = db
+        .prepare(
+          `SELECT id FROM leads
+           WHERE status NOT IN ('skipped')
+             AND (
+               (sent_at = '' AND primary_email != '' AND ? = 1)
+               OR (whatsapp_sent_at = '' AND primary_phone != '' AND ? = 1)
+               OR status = 'discovered'
+             )
+           ORDER BY id DESC LIMIT ?`
+        )
+        .all(emailReady ? 1 : 0, waReady ? 1 : 0, cfg.limit);
+      for (const r of pendingRows) targetIds.add(r.id);
+    }
+
+    const ids = [...targetIds];
+    if (ids.length === 0) {
+      if (!cfg.continuous) {
+        log('warn', 'No fresh leads found in this round.');
+        break;
+      }
+      log('info', 'All sites from that query were already processed — rotating query in 10s...');
+      for (let s = 0; s < 10 && !runtime.abort; s++) await sleep(1000);
+      continue;
+    }
+
+    // 3. Scrape -> Gemini ICP Qualification -> Auto-Send
+    for (let i = 0; i < ids.length; i++) {
+      if (runtime.abort) break;
+
+      const id = ids[i];
+      const row = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+      if (!row || row.status === 'skipped') continue;
+
+      let lead = serializeLead(row);
+      runtime.phase = `Round ${runtime.round} (${i + 1}/${ids.length}): ${lead.domain}`;
+
+      // 3a. Scrape & Qualify with Gemini if not yet scored/drafted
+      if (!lead.fit_score || !lead.body || !lead.whatsapp_message) {
+        try {
+          log('info', `Inspecting ${lead.domain} for early-stage signals, email & WhatsApp...`);
+          const scraped = await analyzeWebsite(lead.website);
+          const primaryEmail = lead.primary_email || scraped.primary_email;
+          const primaryPhone = lead.primary_phone || scraped.primary_phone;
+          const merged = {
+            ...lead,
+            ...scraped,
+            name: scraped.name || lead.name,
+            primary_email: primaryEmail,
+            primary_phone: primaryPhone,
+          };
+
+          const pitch = await generatePitchWithGemini({
+            lead: merged,
+            studioProfile: settings.studio_profile,
+            senderName: settings.sender_name,
+            tone: cfg.tone || 'short',
+            apiKey: settings.gemini_api_key,
+            model: settings.gemini_model,
+          });
+
+          const isQualified = pitch.fit_score >= cfg.minFitScore;
+          const nextStatus =
+            lead.status === 'sent' ? 'sent' : isQualified ? 'drafted' : 'skipped';
+
+          db.prepare(`
+            UPDATE leads
+            SET name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
+                socials = ?, audit_signals = ?, raw_excerpt = ?, stage = ?,
+                fit_score = ?, fit_reason = ?, usp_summary = ?, pitch_angle = ?,
+                tone = ?, subject = ?, body = ?, followup_body = ?,
+                whatsapp_message = ?, whatsapp_followup = ?,
+                status = ?, updated_at = datetime('now')
+            WHERE id = ?
+          `).run(
+            merged.name,
+            JSON.stringify(scraped.emails),
+            primaryEmail,
+            JSON.stringify(scraped.phones || []),
+            primaryPhone,
+            JSON.stringify(scraped.socials),
+            JSON.stringify(scraped.audit_signals),
+            scraped.raw_excerpt,
+            scraped.stage,
+            pitch.fit_score,
+            pitch.fit_reason,
+            pitch.usp_summary,
+            pitch.pitch_angle,
+            cfg.tone || 'short',
+            pitch.subject,
+            pitch.body,
+            pitch.followup_body,
+            pitch.whatsapp_message,
+            pitch.whatsapp_followup,
+            nextStatus,
+            id
+          );
+
+          lead = serializeLead(db.prepare('SELECT * FROM leads WHERE id = ?').get(id));
+          runtime.stats.analyzed++;
+
+          if (!isQualified) {
+            runtime.stats.disqualified++;
+            log(
+              'warn',
+              `SKIPPED ${lead.domain} (Fit ${lead.fit_score}/100 < ${cfg.minFitScore}) — ${lead.fit_reason}`
+            );
+            continue;
+          }
+
+          runtime.stats.qualified++;
+          log(
+            'ok',
+            `QUALIFIED ${lead.name} (Fit ${lead.fit_score}/100) — ${lead.fit_reason} | Email: ${lead.primary_email || 'none'} | WA: ${lead.primary_phone ? `+${lead.primary_phone}` : 'none'}`
+          );
+        } catch (err) {
+          runtime.stats.errors++;
+          log('err', `Could not analyze ${lead.domain}: ${err.message}`);
+          continue;
+        }
+      } else if (lead.fit_score < cfg.minFitScore) {
+        runtime.stats.disqualified++;
+        log('warn', `Skipped ${lead.domain} (Fit ${lead.fit_score}/100 below threshold).`);
+        continue;
+      }
+
+      if (runtime.abort) break;
+      let didSendAny = false;
+
+      // 3b. Auto-send Email (strict 25/day spam-protection cap!)
+      const canTryEmail =
+        cfg.sendEmail &&
+        emailConfigured &&
+        Date.now() >= runtime.emailBackoffUntil &&
+        lead.primary_email &&
+        lead.subject &&
+        lead.body;
+
+      if (canTryEmail) {
+        const dailyEmailCap = Number(settings.daily_send_limit || 25);
+        const sentToday = getSentTodayCount();
+        const alreadyEmailed = db
+          .prepare(
+            "SELECT id FROM send_log WHERE lower(to_email) = lower(?) AND status = 'sent' AND (channel IS NULL OR channel = 'email')"
+          )
+          .get(lead.primary_email);
+
+        if (alreadyEmailed) {
+          runtime.stats.skipped++;
+        } else if (sentToday >= dailyEmailCap) {
+          log(
+            'warn',
+            `Email daily cap reached (${sentToday}/${dailyEmailCap}) — pausing emails today to avoid spam; continuing WhatsApp.`
+          );
+        } else {
+          try {
+            const info = await sendLeadEmail({
+              settings,
+              to: lead.primary_email,
+              subject: lead.subject,
+              body: lead.body,
+            });
+            db.prepare(
+              `INSERT INTO send_log (lead_id, channel, to_email, subject, status, message_id)
+               VALUES (?, 'email', ?, ?, 'sent', ?)`
+            ).run(id, lead.primary_email, lead.subject, info.messageId);
+            db.prepare(
+              `UPDATE leads SET status = 'sent', sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+            ).run(id);
+            runtime.stats.emailsSent++;
+            didSendAny = true;
+            log('ok', `EMAIL SENT (${sentToday + 1}/${dailyEmailCap}) -> ${lead.primary_email}`);
+          } catch (err) {
+            db.prepare(
+              `INSERT INTO send_log (lead_id, channel, to_email, subject, status, error)
+               VALUES (?, 'email', ?, ?, 'failed', ?)`
+            ).run(id, lead.primary_email, lead.subject, err.message);
+            runtime.stats.errors++;
+            if (/not verified|verify a domain|testing emails/i.test(err.message)) {
+              runtime.emailBackoffUntil = Date.now() + 10 * 60 * 1000;
+              log(
+                'warn',
+                `Resend domain verification still pending — auto-pausing email retries for 10 min while continuing WhatsApp.`
+              );
+            } else {
+              log('err', `Email failed (${lead.primary_email}): ${err.message}`);
+            }
+          }
+        }
+      }
+
+      if (runtime.abort) break;
+
+      // 3c. Auto-send WhatsApp DM (NO daily cap when daily_wa_limit == 0!)
+      const liveWaNow = getWhatsAppStatus();
+      const canTryWa =
+        cfg.sendWhatsApp &&
+        (liveWaNow.status === 'connected' || Boolean(settings.wa_phone_number_id && settings.wa_access_token)) &&
+        lead.primary_phone &&
+        lead.whatsapp_message;
+
+      if (canTryWa) {
+        const waCap = Number(settings.daily_wa_limit || 0); // 0 = unlimited
+        const waToday = getWaSentTodayCount();
+        const waTarget = `+${lead.primary_phone}`;
+        const alreadyWa = db
+          .prepare("SELECT id FROM send_log WHERE to_email = ? AND status = 'sent' AND channel = 'whatsapp'")
+          .get(waTarget);
+
+        if (alreadyWa) {
+          runtime.stats.skipped++;
+        } else if (waCap > 0 && waToday >= waCap) {
+          log('warn', `WhatsApp daily cap reached (${waToday}/${waCap}).`);
+        } else {
+          try {
+            const info = await sendWhatsAppDirect({
+              settings,
+              phone: lead.primary_phone,
+              message: lead.whatsapp_message,
+            });
+            db.prepare(
+              `INSERT INTO send_log (lead_id, channel, to_email, subject, status, message_id)
+               VALUES (?, 'whatsapp', ?, ?, 'sent', ?)`
+            ).run(id, waTarget, lead.whatsapp_message.slice(0, 72), info.messageId);
+            db.prepare(
+              `UPDATE leads SET status = 'sent', whatsapp_sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+            ).run(id);
+            runtime.stats.waSent++;
+            didSendAny = true;
+            log('ok', `WHATSAPP SENT (#${waToday + 1} today) -> ${waTarget} (${lead.name})`);
+          } catch (err) {
+            db.prepare(
+              `INSERT INTO send_log (lead_id, channel, to_email, subject, status, error)
+               VALUES (?, 'whatsapp', ?, ?, 'failed', ?)`
+            ).run(id, waTarget, lead.whatsapp_message.slice(0, 72), err.message);
+            runtime.stats.errors++;
+            log('err', `WhatsApp failed (${waTarget}): ${err.message}`);
+          }
+        }
+      }
+
+      // 3d. Human-paced cooldown between outbound sends
+      if (didSendAny && !runtime.abort) {
+        const jitter = Math.round(cfg.delaySeconds * (0.8 + Math.random() * 0.45));
+        runtime.phase = `cooling down ${jitter}s before next lead...`;
+        for (let sec = 0; sec < jitter && !runtime.abort; sec++) {
+          await sleep(1000);
+        }
+      }
+    }
+
+    if (!cfg.continuous || runtime.abort) break;
+
+    runtime.phase = `Round ${runtime.round} done — hunting next batch in 15s...`;
+    log('info', `Round ${runtime.round} finished. Rotating query to hunt fresh potential clients in 15s...`);
+    for (let s = 0; s < 15 && !runtime.abort; s++) {
+      await sleep(1000);
+    }
+  }
+
+  runtime.running = false;
+  runtime.phase = 'idle';
+  log(
+    'ok',
+    `Autopilot stopped — Qualified: ${runtime.stats.qualified}, Disqualified: ${runtime.stats.disqualified}, Emails: ${runtime.stats.emailsSent}, WhatsApps: ${runtime.stats.waSent}.`
+  );
+}

@@ -11,6 +11,12 @@ import {
   Check,
   Mail,
   Plus,
+  MessageCircle,
+  Copy,
+  Zap,
+  Square,
+  QrCode,
+  Unlink,
 } from 'lucide-react';
 
 async function api(path, options = {}) {
@@ -28,7 +34,7 @@ function countWords(text) {
 }
 
 export default function App() {
-  const [tab, setTab] = useState('queue');
+  const [tab, setTab] = useState('autopilot');
   const [leads, setLeads] = useState([]);
   const [stats, setStats] = useState({
     total: 0,
@@ -36,14 +42,40 @@ export default function App() {
     sent: 0,
     sentToday: 0,
     dailyLimit: 25,
+    waSentToday: 0,
+    dailyWaLimit: 15,
     hasGeminiKey: false,
-    hasSmtpPass: false,
+    mailerReady: false,
+    waConnected: false,
+    hasWaCloud: false,
   });
   const [logs, setLogs] = useState([]);
   const [settings, setSettings] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [banner, setBanner] = useState(null);
   const [busy, setBusy] = useState('');
+
+  // Autopilot + WhatsApp live status
+  const [autopilot, setAutopilot] = useState({
+    running: false,
+    phase: 'idle',
+    stats: { discovered: 0, analyzed: 0, emailsSent: 0, waSent: 0, skipped: 0, errors: 0 },
+    logs: [],
+    nextRunAt: '',
+    whatsapp: { status: 'disconnected', qrDataUrl: '', mePhone: '', lastError: '' },
+  });
+  const [autoForm, setAutoForm] = useState({
+    niche: 'new clothing brand',
+    city: 'Bengaluru',
+    limit: 8,
+    tone: 'short',
+    minFitScore: 60,
+    sendEmail: true,
+    sendWhatsApp: true,
+    includeExisting: true,
+    continuous: true,
+    delaySeconds: 30,
+  });
 
   // Discover form state
   const [query, setQuery] = useState('D2C clothing brands');
@@ -53,10 +85,13 @@ export default function App() {
 
   // Inline editor state for selected lead
   const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
   const [editSubject, setEditSubject] = useState('');
   const [editBody, setEditBody] = useState('');
   const [editFollowup, setEditFollowup] = useState('');
-  const [showFollowup, setShowFollowup] = useState(false);
+  const [editWa, setEditWa] = useState('');
+  const [editWaFollowup, setEditWaFollowup] = useState('');
+  const [composerView, setComposerView] = useState('email'); // 'email' | 'followup' | 'whatsapp'
 
   const flash = useCallback((type, text) => {
     setBanner({ type, text });
@@ -64,15 +99,17 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [leadRes, logRes, setRes] = await Promise.all([
+      const [leadRes, logRes, setRes, autoRes] = await Promise.all([
         api('/api/leads'),
         api('/api/logs'),
         api('/api/settings'),
+        api('/api/autopilot/status'),
       ]);
       setLeads(leadRes.leads || []);
       setStats(leadRes.stats || {});
       setLogs(logRes.logs || []);
       setSettings(setRes);
+      setAutopilot(autoRes);
       if (!selectedId && leadRes.leads?.length) {
         setSelectedId(leadRes.leads[0].id);
       }
@@ -85,14 +122,40 @@ export default function App() {
     loadAll();
   }, [loadAll]);
 
+  // Live polling while Autopilot is running or WhatsApp QR is connecting/displayed
+  useEffect(() => {
+    const waStat = autopilot.whatsapp?.status;
+    const shouldPoll =
+      autopilot.running || waStat === 'connecting' || waStat === 'qr' || tab === 'autopilot';
+    if (!shouldPoll) return;
+    const timer = setInterval(async () => {
+      try {
+        const autoRes = await api('/api/autopilot/status');
+        setAutopilot(autoRes);
+        if (autoRes.running || autopilot.running) {
+          const [leadRes, logRes] = await Promise.all([api('/api/leads'), api('/api/logs')]);
+          setLeads(leadRes.leads || []);
+          setStats(leadRes.stats || {});
+          setLogs(logRes.logs || []);
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [autopilot.running, autopilot.whatsapp?.status, tab]);
+
   const selectedLead = leads.find((l) => l.id === selectedId) || null;
 
   useEffect(() => {
     if (!selectedLead) return;
     setEditEmail(selectedLead.primary_email || '');
+    setEditPhone(selectedLead.primary_phone || '');
     setEditSubject(selectedLead.subject || '');
     setEditBody(selectedLead.body || '');
     setEditFollowup(selectedLead.followup_body || '');
+    setEditWa(selectedLead.whatsapp_message || '');
+    setEditWaFollowup(selectedLead.whatsapp_followup || '');
   }, [selectedLead?.id, selectedLead?.updated_at]);
 
   const handleDiscover = async (e) => {
@@ -219,9 +282,12 @@ export default function App() {
         method: 'PATCH',
         body: JSON.stringify({
           primary_email: editEmail,
+          primary_phone: editPhone,
           subject: editSubject,
           body: editBody,
           followup_body: editFollowup,
+          whatsapp_message: editWa,
+          whatsapp_followup: editWaFollowup,
         }),
       });
       await loadAll();
@@ -243,11 +309,107 @@ export default function App() {
         body: JSON.stringify({
           to: editEmail,
           subject: editSubject,
-          body: showFollowup ? editFollowup : editBody,
+          body: composerView === 'followup' ? editFollowup : editBody,
         }),
       });
       await loadAll();
-      flash('ok', `Email sent directly to ${editEmail} via Gmail SMTP.`);
+      flash('ok', `Email sent directly to ${editEmail}.`);
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleWhatsApp = async (mode = 'direct') => {
+    if (!selectedLead) return;
+    setBusy(`wa-${mode}`);
+    setBanner(null);
+    try {
+      const res = await api(`/api/leads/${selectedLead.id}/whatsapp`, {
+        method: 'POST',
+        body: JSON.stringify({
+          phone: editPhone,
+          message: editWa,
+          mode,
+        }),
+      });
+      await loadAll();
+      if (mode === 'web' && res.waUrl) {
+        window.open(res.waUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        flash('ok', `WhatsApp sent directly to +${res.lead.primary_phone}!`);
+      }
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleLinkWhatsApp = async () => {
+    setBusy('wa-link');
+    setBanner(null);
+    try {
+      const st = await api('/api/whatsapp/connect', { method: 'POST' });
+      setAutopilot((prev) => ({ ...prev, whatsapp: st }));
+      flash('ok', 'Generating WhatsApp QR code — scan it with WhatsApp → Linked Devices on your phone.');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleDisconnectWhatsApp = async () => {
+    setBusy('wa-unlink');
+    try {
+      const st = await api('/api/whatsapp/disconnect', { method: 'POST' });
+      setAutopilot((prev) => ({ ...prev, whatsapp: st }));
+      await loadAll();
+      flash('ok', 'WhatsApp unlinked.');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleStartAutopilot = async (e) => {
+    e.preventDefault();
+    setBanner(null);
+    try {
+      const st = await api('/api/autopilot/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...autoForm,
+          limit: Number(autoForm.limit),
+          minFitScore: Number(autoForm.minFitScore),
+          delaySeconds: Number(autoForm.delaySeconds),
+        }),
+      });
+      setAutopilot(st);
+      flash('ok', 'Autopilot launched — discovering, scraping, drafting, and sending directly.');
+    } catch (err) {
+      flash('err', err.message);
+    }
+  };
+
+  const handleStopAutopilot = async () => {
+    const st = await api('/api/autopilot/stop', { method: 'POST' });
+    setAutopilot(st);
+  };
+
+  const handleRunFollowUps = async () => {
+    setBusy('followups');
+    setBanner(null);
+    try {
+      const res = await api('/api/followups/run', { method: 'POST' });
+      await loadAll();
+      flash(
+        'ok',
+        `Follow-up check done — Sent ${res.emailsSent || 0} email(s) and ${res.waSent || 0} WhatsApp follow-up(s).`
+      );
     } catch (err) {
       flash('err', err.message);
     } finally {
@@ -303,7 +465,7 @@ export default function App() {
   };
 
   const openInGmail = () => {
-    const bodyText = showFollowup ? editFollowup : editBody;
+    const bodyText = composerView === 'followup' ? editFollowup : editBody;
     const url = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
       editEmail
     )}&su=${encodeURIComponent(editSubject)}&body=${encodeURIComponent(bodyText)}`;
@@ -320,6 +482,17 @@ export default function App() {
           </div>
 
           <nav className="nav">
+            <button
+              type="button"
+              className={`nav-btn ${tab === 'autopilot' ? 'active' : ''}`}
+              onClick={() => setTab('autopilot')}
+            >
+              <span className="nav-left">
+                <Zap size={15} /> Autopilot
+              </span>
+              {autopilot.running && <span className="pill drafted">LIVE</span>}
+            </button>
+
             <button
               type="button"
               className={`nav-btn ${tab === 'discover' ? 'active' : ''}`}
@@ -380,9 +553,32 @@ export default function App() {
             <span>{stats.mailerReady ? 'Ready' : 'Setup'}</span>
           </div>
           <div className="status-row">
-            <span>Sent today</span>
+            <span>
+              <span
+                className={`dot ${
+                  autopilot.whatsapp?.status === 'connected' || stats.hasWaCloud ? 'ok' : 'warn'
+                }`}
+              />
+              WhatsApp
+            </span>
+            <span>
+              {autopilot.whatsapp?.status === 'connected'
+                ? 'Linked'
+                : stats.hasWaCloud
+                  ? 'Cloud'
+                  : 'Scan QR'}
+            </span>
+          </div>
+          <div className="status-row">
+            <span>Email today</span>
             <span>
               {stats.sentToday || 0} / {stats.dailyLimit || 25}
+            </span>
+          </div>
+          <div className="status-row">
+            <span>WA today</span>
+            <span>
+              {stats.waSentToday || 0} / {Number(stats.dailyWaLimit) > 0 ? stats.dailyWaLimit : '∞'}
             </span>
           </div>
         </div>
@@ -400,6 +596,384 @@ export default function App() {
               Dismiss
             </button>
           </div>
+        )}
+
+        {/* ============================================================
+            TAB 0: FULL AUTOPILOT CONTROL ROOM
+           ============================================================ */}
+        {tab === 'autopilot' && (
+          <>
+            <div className="page-head">
+              <div>
+                <h1 className="page-title">Full Autopilot</h1>
+                <p className="page-sub">
+                  Zero-click outbound: auto-discover leads, scrape USP/emails/phones, draft with Gemini, and send Email + WhatsApp directly.
+                </p>
+              </div>
+              {autopilot.running && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={handleStopAutopilot}
+                >
+                  <Square size={13} /> Stop Autopilot
+                </button>
+              )}
+            </div>
+
+            <div className="grid-2" style={{ marginBottom: 20 }}>
+              {/* Autonomous Campaign Launcher */}
+              <form className="card" onSubmit={handleStartAutopilot}>
+                <h2 className="card-title">Autonomous Early-Stage Lead Hunter</h2>
+                <p className="card-desc">
+                  Hunts emerging brands needing websites, reels/media, or AI automation. Skips blogs &amp; agencies automatically. Email capped at 25/day; WhatsApp runs uncapped.
+                </p>
+
+                <div className="field">
+                  <label>Starting Niche (auto-rotates emerging niches in Continuous Mode)</label>
+                  <input
+                    className="input"
+                    value={autoForm.niche}
+                    onChange={(e) => setAutoForm({ ...autoForm, niche: e.target.value })}
+                    placeholder="new clothing brand"
+                  />
+                </div>
+
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>City / Region</label>
+                    <input
+                      className="input"
+                      value={autoForm.city}
+                      onChange={(e) => setAutoForm({ ...autoForm, city: e.target.value })}
+                      placeholder="Bengaluru"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Min ICP Fit Score (0–95)</label>
+                    <input
+                      className="input"
+                      type="number"
+                      min="0"
+                      max="95"
+                      value={autoForm.minFitScore}
+                      onChange={(e) =>
+                        setAutoForm({ ...autoForm, minFitScore: e.target.value })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>Pitch Style</label>
+                    <select
+                      className="select"
+                      value={autoForm.tone}
+                      onChange={(e) => setAutoForm({ ...autoForm, tone: e.target.value })}
+                    >
+                      <option value="short">Magnetic Pitch</option>
+                      <option value="visual">Visual / Shoot</option>
+                      <option value="tech">Site Audit + AI</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Pacing Delay (sec)</label>
+                    <input
+                      className="input"
+                      type="number"
+                      min="5"
+                      max="180"
+                      value={autoForm.delaySeconds}
+                      onChange={(e) =>
+                        setAutoForm({ ...autoForm, delaySeconds: e.target.value })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gap: 8, marginBottom: 16, fontSize: '0.84rem' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoForm.continuous}
+                      onChange={(e) =>
+                        setAutoForm({ ...autoForm, continuous: e.target.checked })
+                      }
+                    />
+                    <span>
+                      <strong>Continuous Hunter Mode</strong> — keep discovering &amp; messaging fresh clients until stopped
+                    </span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoForm.sendEmail}
+                      onChange={(e) => setAutoForm({ ...autoForm, sendEmail: e.target.checked })}
+                    />
+                    <span>Auto-send Email directly (strict 25/day spam cap)</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoForm.sendWhatsApp}
+                      onChange={(e) =>
+                        setAutoForm({ ...autoForm, sendWhatsApp: e.target.checked })
+                      }
+                    />
+                    <span>Auto-send WhatsApp DM directly (no daily cap)</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoForm.includeExisting}
+                      onChange={(e) =>
+                        setAutoForm({ ...autoForm, includeExisting: e.target.checked })
+                      }
+                    />
+                    <span>Also qualify &amp; send unsent leads already in queue</span>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={autopilot.running}
+                  >
+                    {autopilot.running ? (
+                      <RefreshCw size={14} className="spin" />
+                    ) : (
+                      <Zap size={14} />
+                    )}
+                    <span>
+                      {autopilot.running ? `Running: ${autopilot.phase}` : 'Launch Autopilot'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Direct WhatsApp Session Linker (Scan QR Once) */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <h2 className="card-title">Direct WhatsApp Automation</h2>
+                    <span
+                      className={`pill ${
+                        autopilot.whatsapp?.status === 'connected'
+                          ? 'sent'
+                          : autopilot.whatsapp?.status === 'qr'
+                            ? 'drafted'
+                            : ''
+                      }`}
+                    >
+                      {autopilot.whatsapp?.status || 'disconnected'}
+                    </span>
+                  </div>
+                  <p className="card-desc">
+                    Scan once with WhatsApp on your phone (Linked Devices → Link a Device). Your session stays saved locally so Autopilot sends WhatsApp DMs directly with zero clicks.
+                  </p>
+
+                  {autopilot.whatsapp?.status === 'connected' ? (
+                    <div
+                      style={{
+                        padding: 16,
+                        borderRadius: 6,
+                        border: '1px solid rgba(52, 211, 153, 0.35)',
+                        background: 'rgba(52, 211, 153, 0.06)',
+                        marginBottom: 16,
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, color: 'var(--ok)', marginBottom: 4 }}>
+                        WhatsApp Connected &amp; Ready
+                      </div>
+                      <div style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem', color: 'var(--muted)' }}>
+                        Account: +{autopilot.whatsapp.mePhone}
+                        {autopilot.whatsapp.meName ? ` (${autopilot.whatsapp.meName})` : ''}
+                      </div>
+                    </div>
+                  ) : autopilot.whatsapp?.qrDataUrl ? (
+                    <div style={{ textAlign: 'center', padding: '8px 0 16px' }}>
+                      <img
+                        src={autopilot.whatsapp.qrDataUrl}
+                        alt="Scan with WhatsApp Linked Devices"
+                        style={{
+                          width: 220,
+                          height: 220,
+                          borderRadius: 8,
+                          background: '#fff',
+                          padding: 6,
+                        }}
+                      />
+                      <div style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--muted)', marginTop: 8 }}>
+                        Open WhatsApp on phone → Settings → Linked Devices → Link a Device
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        padding: 20,
+                        borderRadius: 6,
+                        border: '1px dashed var(--line-strong)',
+                        color: 'var(--muted)',
+                        fontSize: '0.83rem',
+                        marginBottom: 16,
+                      }}
+                    >
+                      {autopilot.whatsapp?.status === 'connecting'
+                        ? 'Connecting to WhatsApp servers and generating QR code...'
+                        : 'Not linked yet. Click "Link WhatsApp (QR)" below to pair your number in 10 seconds.'}
+                      {autopilot.whatsapp?.lastError && (
+                        <div style={{ color: 'var(--err)', marginTop: 8, fontSize: '0.78rem' }}>
+                          {autopilot.whatsapp.lastError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: 10 }}>
+                  {autopilot.whatsapp?.status === 'connected' ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={handleDisconnectWhatsApp}
+                      disabled={busy === 'wa-unlink'}
+                    >
+                      <Unlink size={14} /> Unlink WhatsApp
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleLinkWhatsApp}
+                      disabled={busy === 'wa-link'}
+                    >
+                      <QrCode size={14} />
+                      <span>
+                        {autopilot.whatsapp?.status === 'qr'
+                          ? 'Waiting for QR Scan...'
+                          : 'Link WhatsApp (Show QR)'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 3-Day Automatic Follow-Ups Card */}
+            <div className="card" style={{ marginBottom: 20 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <h2 className="card-title" style={{ margin: 0 }}>
+                      Automatic 3-Day Follow-Ups (Email + WhatsApp)
+                    </h2>
+                    <span className="pill sent">ACTIVE · EVERY 15 MIN</span>
+                  </div>
+                  <p className="card-desc" style={{ margin: '5px 0 0' }}>
+                    Automatically bumps any lead after {autopilot.followups?.days || 3} days on both Email (within 25/day cap) and WhatsApp — stops automatically if they reply on WhatsApp.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleRunFollowUps}
+                  disabled={busy === 'followups'}
+                >
+                  <RefreshCw size={13} className={busy === 'followups' ? 'spin' : ''} />
+                  <span>{busy === 'followups' ? 'Checking...' : 'Check Due Follow-Ups Now'}</span>
+                </button>
+              </div>
+
+              <div className="chip-row" style={{ marginTop: 14 }}>
+                <span className="badge">
+                  Scheduled Email: {autopilot.followups?.scheduledEmail || 0}
+                </span>
+                <span className="badge">
+                  Scheduled WhatsApp: {autopilot.followups?.scheduledWa || 0}
+                </span>
+                <span className="badge">
+                  Due Now: {(autopilot.followups?.dueEmail || 0) + (autopilot.followups?.dueWa || 0)}
+                </span>
+                <span className="badge">
+                  Follow-Ups Sent: {(autopilot.followups?.sentEmail || 0) + (autopilot.followups?.sentWa || 0)}
+                </span>
+                <span className="badge">
+                  Replied (Auto-Paused): {autopilot.followups?.replied || 0}
+                </span>
+              </div>
+            </div>
+
+            {/* Live Autopilot Console */}
+            <div className="card">
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+                <div>
+                  <h2 className="card-title">Live Autopilot Activity</h2>
+                  <p className="card-desc" style={{ marginBottom: 0 }}>
+                    Phase: <strong style={{ color: 'var(--ink)' }}>{autopilot.phase}</strong>
+                    {autopilot.nextRunAt ? ` · Next scheduled run: ${autopilot.nextRunAt}` : ''}
+                  </p>
+                </div>
+                <div className="chip-row">
+                  <span className="badge">Round: {autopilot.stats?.rounds || 0}</span>
+                  <span className="badge">Qualified: {autopilot.stats?.qualified || 0}</span>
+                  <span className="badge">Skipped Low-Fit: {autopilot.stats?.disqualified || 0}</span>
+                  <span className="badge">Emails: {autopilot.stats?.emailsSent || 0}</span>
+                  <span className="badge">WhatsApps: {autopilot.stats?.waSent || 0}</span>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  background: 'var(--bg)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 6,
+                  padding: 14,
+                  fontFamily: 'var(--mono)',
+                  fontSize: '0.75rem',
+                  maxHeight: 280,
+                  overflowY: 'auto',
+                  display: 'grid',
+                  gap: 6,
+                }}
+              >
+                {(autopilot.logs || []).length === 0 ? (
+                  <div style={{ color: 'var(--dim)' }}>
+                    Ready. Link WhatsApp (or configure Resend/SMTP in Settings) and click "Launch Autopilot".
+                  </div>
+                ) : (
+                  autopilot.logs.map((entry, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        color:
+                          entry.level === 'ok'
+                            ? 'var(--ok)'
+                            : entry.level === 'err'
+                              ? 'var(--err)'
+                              : entry.level === 'warn'
+                                ? 'var(--warn)'
+                                : 'var(--muted)',
+                      }}
+                    >
+                      <span style={{ color: 'var(--dim)', marginRight: 8 }}>[{entry.time}]</span>
+                      {entry.message}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </>
         )}
 
         {/* ============================================================
@@ -567,7 +1141,8 @@ export default function App() {
                       </div>
                       <div className="lead-meta">{l.domain}</div>
                       <div className="lead-meta">
-                        {l.primary_email || 'No email found yet'}
+                        {l.primary_email || 'No email found'}
+                        {l.primary_phone ? ` · +${l.primary_phone}` : ''}
                       </div>
                     </button>
                   ))}
@@ -592,6 +1167,15 @@ export default function App() {
                             <h2 style={{ margin: 0, fontSize: '1.1rem' }}>
                               {selectedLead.name}
                             </h2>
+                            {selectedLead.fit_score > 0 && (
+                              <span
+                                className={`pill ${
+                                  selectedLead.fit_score >= 60 ? 'sent' : 'drafted'
+                                }`}
+                              >
+                                FIT {selectedLead.fit_score}/100
+                              </span>
+                            )}
                             {selectedLead.stage && (
                               <span className="pill">{selectedLead.stage}</span>
                             )}
@@ -643,6 +1227,15 @@ export default function App() {
                           </button>
                         </div>
                       </div>
+
+                      {selectedLead.fit_reason && (
+                        <div style={{ marginBottom: 12, fontSize: '0.86rem', lineHeight: 1.55 }}>
+                          <strong style={{ color: 'var(--ink)' }}>ICP Fit Verdict: </strong>
+                          <span style={{ color: 'var(--muted)' }}>
+                            {selectedLead.fit_reason}
+                          </span>
+                        </div>
+                      )}
 
                       {selectedLead.usp_summary && (
                         <div style={{ marginBottom: 12, fontSize: '0.86rem', lineHeight: 1.55 }}>
@@ -709,9 +1302,38 @@ export default function App() {
                           </div>
                         </div>
                       )}
+                      {selectedLead.phones?.length > 0 && (
+                        <div style={{ marginTop: 12 }}>
+                          <div
+                            style={{
+                              fontFamily: 'var(--mono)',
+                              fontSize: '0.68rem',
+                              color: 'var(--dim)',
+                              marginBottom: 6,
+                            }}
+                          >
+                            FOUND PHONE / WHATSAPP (CLICK TO SELECT)
+                          </div>
+                          <div className="chip-row">
+                            {selectedLead.phones.map((ph) => (
+                              <button
+                                key={ph}
+                                type="button"
+                                className={`chip ${editPhone === ph ? 'active' : ''}`}
+                                onClick={() => {
+                                  setEditPhone(ph);
+                                  setComposerView('whatsapp');
+                                }}
+                              >
+                                +{ph}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
-                    {/* Email Composer & Send Card */}
+                    {/* Email & WhatsApp Composer Card */}
                     <div className="card">
                       <div
                         style={{
@@ -744,98 +1366,199 @@ export default function App() {
                         <div className="chip-row">
                           <button
                             type="button"
-                            className={`chip ${!showFollowup ? 'active' : ''}`}
-                            onClick={() => setShowFollowup(false)}
+                            className={`chip ${composerView === 'email' ? 'active' : ''}`}
+                            onClick={() => setComposerView('email')}
                           >
-                            Initial ({countWords(editBody)}w)
+                            Email ({countWords(editBody)}w)
                           </button>
                           <button
                             type="button"
-                            className={`chip ${showFollowup ? 'active' : ''}`}
-                            onClick={() => setShowFollowup(true)}
+                            className={`chip ${composerView === 'followup' ? 'active' : ''}`}
+                            onClick={() => setComposerView('followup')}
                           >
                             3-Day Follow-up ({countWords(editFollowup)}w)
                           </button>
-                        </div>
-                      </div>
-
-                      <div className="field">
-                        <label>To (Recipient Email)</label>
-                        <input
-                          className="input"
-                          value={editEmail}
-                          onChange={(e) => setEditEmail(e.target.value)}
-                          placeholder="founder@brand.com"
-                        />
-                      </div>
-
-                      <div className="field">
-                        <label>Subject</label>
-                        <input
-                          className="input"
-                          value={editSubject}
-                          onChange={(e) => setEditSubject(e.target.value)}
-                          placeholder="quick note on..."
-                        />
-                      </div>
-
-                      <div className="field">
-                        <label>{showFollowup ? '3-Day Follow-Up Body' : 'Email Body'}</label>
-                        <textarea
-                          className="textarea"
-                          rows={10}
-                          value={showFollowup ? editFollowup : editBody}
-                          onChange={(e) =>
-                            showFollowup
-                              ? setEditFollowup(e.target.value)
-                              : setEditBody(e.target.value)
-                          }
-                        />
-                      </div>
-
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 10,
-                        }}
-                      >
-                        <div style={{ display: 'flex', gap: 8 }}>
                           <button
                             type="button"
-                            className="btn"
-                            onClick={handleSaveDraft}
-                            disabled={busy === 'save'}
+                            className={`chip ${composerView === 'whatsapp' ? 'active' : ''}`}
+                            onClick={() => setComposerView('whatsapp')}
                           >
-                            <Check size={14} /> Save Draft
-                          </button>
-                          <button type="button" className="btn" onClick={openInGmail}>
-                            <Mail size={14} /> Open in Gmail
+                            WhatsApp DM ({countWords(editWa)}w)
                           </button>
                         </div>
-
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={handleSend}
-                          disabled={busy === 'send' || !editEmail}
-                        >
-                          {busy === 'send' ? (
-                            <RefreshCw size={14} className="spin" />
-                          ) : (
-                            <Send size={14} />
-                          )}
-                          <span>
-                            {busy === 'send'
-                              ? 'Sending...'
-                              : stats.emailProvider === 'resend'
-                                ? 'Approve & Send via Resend'
-                                : 'Approve & Send via SMTP'}
-                          </span>
-                        </button>
                       </div>
+
+                      {composerView === 'whatsapp' ? (
+                        <>
+                          <div className="field">
+                            <label>WhatsApp Phone Number (auto-adds +91 for 10-digit Indian numbers)</label>
+                            <input
+                              className="input"
+                              value={editPhone}
+                              onChange={(e) => setEditPhone(e.target.value)}
+                              placeholder="e.g. 917702171207 or 9876543210"
+                            />
+                          </div>
+
+                          <div className="field">
+                            <label>WhatsApp Message</label>
+                            <textarea
+                              className="textarea"
+                              rows={6}
+                              value={editWa}
+                              onChange={(e) => setEditWa(e.target.value)}
+                              placeholder="Click 'Scrape & Draft' or a pitch tone above to generate a custom WhatsApp message..."
+                            />
+                          </div>
+
+                          <div className="field">
+                            <label>Automatic 3-Day WhatsApp Follow-Up ({countWords(editWaFollowup)}w)</label>
+                            <textarea
+                              className="textarea"
+                              rows={3}
+                              value={editWaFollowup}
+                              onChange={(e) => setEditWaFollowup(e.target.value)}
+                              placeholder="Sent automatically 3 days later if they haven't replied..."
+                            />
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 10,
+                            }}
+                          >
+                            <div style={{ display: 'flex', gap: 8 }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={handleSaveDraft}
+                                disabled={busy === 'save'}
+                              >
+                                <Check size={14} /> Save Draft
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(editWa).catch(() => {});
+                                  flash('ok', 'Copied WhatsApp message.');
+                                }}
+                              >
+                                <Copy size={14} /> Copy
+                              </button>
+                            </div>
+
+                            <div style={{ display: 'flex', gap: 8 }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => handleWhatsApp('web')}
+                                disabled={busy === 'wa-web' || !editPhone}
+                              >
+                                <ExternalLink size={14} /> WA Web
+                              </button>
+
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => handleWhatsApp('direct')}
+                                disabled={busy === 'wa-direct' || !editPhone}
+                              >
+                                <MessageCircle size={14} />
+                                <span>
+                                  {busy === 'wa-direct' ? 'Sending...' : 'Send WhatsApp Directly'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="field">
+                            <label>To (Recipient Email)</label>
+                            <input
+                              className="input"
+                              value={editEmail}
+                              onChange={(e) => setEditEmail(e.target.value)}
+                              placeholder="founder@brand.com"
+                            />
+                          </div>
+
+                          <div className="field">
+                            <label>Subject</label>
+                            <input
+                              className="input"
+                              value={editSubject}
+                              onChange={(e) => setEditSubject(e.target.value)}
+                              placeholder="Quick idea for..."
+                            />
+                          </div>
+
+                          <div className="field">
+                            <label>
+                              {composerView === 'followup' ? '3-Day Follow-Up Body' : 'Email Body'}
+                            </label>
+                            <textarea
+                              className="textarea"
+                              rows={10}
+                              value={composerView === 'followup' ? editFollowup : editBody}
+                              onChange={(e) =>
+                                composerView === 'followup'
+                                  ? setEditFollowup(e.target.value)
+                                  : setEditBody(e.target.value)
+                              }
+                            />
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 10,
+                            }}
+                          >
+                            <div style={{ display: 'flex', gap: 8 }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={handleSaveDraft}
+                                disabled={busy === 'save'}
+                              >
+                                <Check size={14} /> Save Draft
+                              </button>
+                              <button type="button" className="btn" onClick={openInGmail}>
+                                <Mail size={14} /> Open in Gmail
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={handleSend}
+                              disabled={busy === 'send' || !editEmail}
+                            >
+                              {busy === 'send' ? (
+                                <RefreshCw size={14} className="spin" />
+                              ) : (
+                                <Send size={14} />
+                              )}
+                              <span>
+                                {busy === 'send'
+                                  ? 'Sending...'
+                                  : stats.emailProvider === 'resend'
+                                    ? 'Approve & Send via Resend'
+                                    : 'Approve & Send via SMTP'}
+                              </span>
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
@@ -863,16 +1586,17 @@ export default function App() {
                 <thead>
                   <tr>
                     <th>Time (UTC)</th>
+                    <th>Channel</th>
                     <th>Recipient</th>
-                    <th>Subject</th>
+                    <th>Subject / Preview</th>
                     <th>Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {logs.length === 0 ? (
                     <tr>
-                      <td colSpan={4} style={{ color: 'var(--muted)', padding: 28 }}>
-                        No emails sent yet.
+                      <td colSpan={5} style={{ color: 'var(--muted)', padding: 28 }}>
+                        No emails or WhatsApp messages sent yet.
                       </td>
                     </tr>
                   ) : (
@@ -880,6 +1604,9 @@ export default function App() {
                       <tr key={row.id}>
                         <td style={{ fontFamily: 'var(--mono)', fontSize: '0.74rem', color: 'var(--dim)' }}>
                           {row.sent_at}
+                        </td>
+                        <td>
+                          <span className="pill">{row.channel || 'email'}</span>
                         </td>
                         <td style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem' }}>
                           {row.to_email}
@@ -1116,6 +1843,38 @@ export default function App() {
                       </button>
                     </>
                   )}
+                </div>
+              </div>
+
+              <div className="card">
+                <h2 className="card-title">WhatsApp Cloud API (Optional)</h2>
+                <p className="card-desc">
+                  1-click "Open &amp; Send in WhatsApp" works immediately with zero setup. Only fill this if you want automated sending via Meta WhatsApp Cloud API.
+                </p>
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>Meta Phone Number ID</label>
+                    <input
+                      className="input"
+                      value={settings.wa_phone_number_id || ''}
+                      onChange={(e) =>
+                        setSettings({ ...settings, wa_phone_number_id: e.target.value })
+                      }
+                      placeholder="Optional"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Meta Permanent Access Token</label>
+                    <input
+                      className="input"
+                      type="password"
+                      value={settings.wa_access_token || ''}
+                      onChange={(e) =>
+                        setSettings({ ...settings, wa_access_token: e.target.value })
+                      }
+                      placeholder="Optional"
+                    />
+                  </div>
                 </div>
               </div>
 

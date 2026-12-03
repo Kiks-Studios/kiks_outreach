@@ -24,6 +24,8 @@ db.exec(`
     city TEXT DEFAULT '',
     emails TEXT DEFAULT '[]',
     primary_email TEXT DEFAULT '',
+    phones TEXT DEFAULT '[]',
+    primary_phone TEXT DEFAULT '',
     socials TEXT DEFAULT '{}',
     audit_signals TEXT DEFAULT '[]',
     raw_excerpt TEXT DEFAULT '',
@@ -35,6 +37,8 @@ db.exec(`
     subject TEXT DEFAULT '',
     body TEXT DEFAULT '',
     followup_body TEXT DEFAULT '',
+    whatsapp_message TEXT DEFAULT '',
+    whatsapp_sent_at TEXT DEFAULT '',
     sent_at TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
@@ -43,6 +47,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS send_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     lead_id INTEGER,
+    channel TEXT DEFAULT 'email',
     to_email TEXT NOT NULL,
     subject TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -52,14 +57,38 @@ db.exec(`
   );
 `);
 
-const DEFAULT_STUDIO_PROFILE = `KiksStudios LLP (www.kiksstudios.com) — Bengaluru-based creative & tech studio co-founded by D Bhumith & Shivansh Pandey.
-Positioning: "One team, camera to code." We shoot it, brand it, build it, then automate what happens after — same small team on all of it so nothing gets lost between vendors.
-Core Services:
-- Media & Production: Lookbook shoots, campaign films, monthly reels (shot, edited, posted).
-- Branding & Web: 2-week brand sprints, packaging, custom editorial websites & storefronts (Next.js, React, Framer).
-- AI Automation: Custom WhatsApp & voice agents, lead/waitlist bots, workflow automation (Python, n8n, LLMs).
-- SEO & GEO: Visibility across Google, ChatGPT, and Perplexity.
-Proof points: Direct founder execution, staged payments, client owns all files & source code.`;
+// Safe migrations for existing SQLite databases
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('leads', 'phones', "TEXT DEFAULT '[]'");
+ensureColumn('leads', 'primary_phone', "TEXT DEFAULT ''");
+ensureColumn('leads', 'whatsapp_message', "TEXT DEFAULT ''");
+ensureColumn('leads', 'whatsapp_followup', "TEXT DEFAULT ''");
+ensureColumn('leads', 'whatsapp_sent_at', "TEXT DEFAULT ''");
+ensureColumn('leads', 'email_followup_sent_at', "TEXT DEFAULT ''");
+ensureColumn('leads', 'wa_followup_sent_at', "TEXT DEFAULT ''");
+ensureColumn('leads', 'replied_at', "TEXT DEFAULT ''");
+ensureColumn('leads', 'fit_score', 'INTEGER DEFAULT 0');
+ensureColumn('leads', 'fit_reason', "TEXT DEFAULT ''");
+ensureColumn('send_log', 'channel', "TEXT DEFAULT 'email'");
+
+const DEFAULT_STUDIO_PROFILE = `Kiks Studios (www.kiksstudios.com) — founder-led media, design, development & AI studio ("One studio for everything you put out").
+Positioning: "We shoot it, brand it, build it, then automate what happens after." Same small team handles the shoot, the brand, the build, and the feed so nothing gets lost between vendors. Clients can book just one piece (e.g. a brand sprint, a website, or monthly reels) or the full stack.
+Core Services (PRIMARY FOCUS):
+1. Media & Production (www.kiksstudios.com/media): On-site/location video & photo shoots, brand & recap films, reels & short-form cuts, full post-production (edit, color, sound, motion graphics) delivered graded and ready to post.
+2. Social Media Retainers: Monthly shoot day, 8–12 reels/month cut, captioned & scheduled, community engagement, plus a monthly performance read ("a feed that keeps moving, not one video that dies").
+3. Branding & Design: 2-week brand sprints — logos & marks, typography & color systems, brand guidelines, packaging, pitch decks, social kits & print.
+4. Websites & Apps: Marketing sites, landing pages, storefronts, web apps & product UI — designed in Figma and built in Next.js, React, or Framer by the exact same team, shipped live and fast with full source/repo handover.
+5. SEO & GEO (Built-in): Search foundations (schema, sitemaps, metadata, page speed) + GEO (structured pages, FAQs, llms.txt) so the brand shows up on Google and gets quoted accurately inside ChatGPT & Perplexity.
+6. Events, End to End: Event identity, stage/signage/collateral, event website, on-site photo & video crew, recap film & reels.
+Supporting Add-on (mention lightly only if relevant, NEVER make this the main pitch):
+- AI & Workflow Automation (www.kiksstudios.com/ai): Workflow automation (n8n/Python), custom LLM tools, internal dashboards, voice agents, and WhatsApp automation.
+Proof points & how we work: Direct founder execution (the person you talk to builds the work), 2-week brand sprints, staged payments (see the work before the next payment), client owns 100% of files, assets & source code.`;
 
 const DEFAULT_SETTINGS = {
   gemini_api_key: process.env.GEMINI_API_KEY || '',
@@ -75,6 +104,13 @@ const DEFAULT_SETTINGS = {
   reply_to_email: process.env.REPLY_TO_EMAIL || 'bhumith@kiksstudios.com',
   sender_name: process.env.SENDER_NAME || 'D Bhumith',
   daily_send_limit: process.env.DAILY_SEND_LIMIT || '25',
+  daily_wa_limit: process.env.DAILY_WA_LIMIT || '0', // 0 = Unlimited WhatsApp
+  followup_days: process.env.FOLLOWUP_DAYS || '3',
+  auto_followup_enabled: process.env.AUTO_FOLLOWUP_ENABLED || 'true',
+  autopilot_enabled: process.env.AUTOPILOT_ENABLED || 'true',
+  autopilot_config: '',
+  wa_phone_number_id: process.env.WA_PHONE_NUMBER_ID || '',
+  wa_access_token: process.env.WA_ACCESS_TOKEN || '',
   studio_profile: DEFAULT_STUDIO_PROFILE,
 };
 
@@ -90,6 +126,17 @@ db.prepare(
   `UPDATE settings SET value = 'gemini-3.5-flash-lite'
    WHERE key = 'gemini_model' AND value IN ('gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-pro')`
 ).run();
+
+// Remove WhatsApp daily cap (0 = unlimited) if still on old default 15
+db.prepare(
+  `UPDATE settings SET value = '0' WHERE key = 'daily_wa_limit' AND value = '15'`
+).run();
+
+// Upgrade older short studio_profile to the full kiksstudios.com-verified services profile
+db.prepare(
+  `UPDATE settings SET value = ?
+   WHERE key = 'studio_profile' AND value LIKE '%KiksStudios LLP (www.kiksstudios.com)%'`
+).run(DEFAULT_STUDIO_PROFILE);
 
 export function getAllSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
@@ -114,7 +161,17 @@ export function getSentTodayCount() {
   const row = db
     .prepare(
       `SELECT COUNT(*) AS count FROM send_log
-       WHERE status = 'sent' AND date(sent_at) = date('now')`
+       WHERE status = 'sent' AND (channel IS NULL OR channel = 'email') AND date(sent_at) = date('now')`
+    )
+    .get();
+  return Number(row?.count || 0);
+}
+
+export function getWaSentTodayCount() {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM send_log
+       WHERE status = 'sent' AND channel = 'whatsapp' AND date(sent_at) = date('now')`
     )
     .get();
   return Number(row?.count || 0);
@@ -125,6 +182,7 @@ export function serializeLead(row) {
   return {
     ...row,
     emails: safeJson(row.emails, []),
+    phones: safeJson(row.phones, []),
     socials: safeJson(row.socials, {}),
     audit_signals: safeJson(row.audit_signals, []),
   };

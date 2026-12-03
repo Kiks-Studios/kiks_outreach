@@ -38,7 +38,30 @@ const BLOCKED_DOMAINS = [
   'swiggy.com',
   'google.com',
   'duckduckgo.com',
+  'd2cstory.com',
+  'd2cbazaar.com',
+  'd2cecommerce.in',
+  'indianretailer.com',
+  'startuppedia.in',
+  'startuptalky.com',
+  'economictimes.indiatimes.com',
+  'livemint.com',
+  'moneycontrol.com',
+  'businessinsider.in',
+  'shopify.com',
+  'wix.com',
+  'behance.net',
+  'dribbble.com',
+  'fiverr.com',
+  'upwork.com',
+  'microsoft.com',
+  'apple.com',
+  'play.google.com',
+  'whatsapp.com',
+  'linktr.ee',
 ];
+
+const LISTICLE_TITLE_RE = /\b(top\s+\d+|best\s+\d+|list\s+of|directory|brands\s+in\s+india|how\s+to\s+start|services\s+in\s+bangalore|agency|agencies|manufacturers)\b/i;
 
 export function normalizeWebsite(rawUrl) {
   try {
@@ -69,22 +92,54 @@ function cleanTitleToBrand(title, domain) {
 }
 
 /**
- * Discover leads by niche + city via Serper (if configured) or DuckDuckGo HTML fallback.
+ * Early-stage ICP query variations designed to surface emerging brands,
+ * new founders, template/basic sites, and local businesses needing web + media + AI.
  */
-export async function discoverLeads({ query, city = '', limit = 8, serperApiKey = '' }) {
-  const fullQuery = `${query} ${city} official site`.trim();
+export function buildEarlyStageQueries(baseNiche, city = '') {
+  const n = (baseNiche || 'new clothing brand').trim();
+  const c = (city || 'Bengaluru').trim();
+  return [
+    `homegrown ${n} ${c} shop`,
+    `independent ${n} label ${c} store`,
+    `new ${n} startup ${c} founder`,
+    `boutique ${n} ${c} online store`,
+    `small business ${n} ${c} contact`,
+    `emerging ${n} india shop online`,
+    `local ${n} studio ${c} whatsapp`,
+    `d2c ${n} india brand store`,
+  ];
+}
+
+/**
+ * Discover potential early-stage leads via Serper (if configured) or DuckDuckGo HTML fallback.
+ * Supports queryIndex rotation so continuous Autopilot finds fresh leads every round.
+ */
+export async function discoverLeads({
+  query,
+  city = '',
+  limit = 8,
+  serperApiKey = '',
+  queryIndex = 0,
+}) {
+  const variations = buildEarlyStageQueries(query, city);
+  const pickedQuery = variations[queryIndex % variations.length];
   let rawResults = [];
 
   if (serperApiKey) {
-    rawResults = await searchViaSerper(fullQuery, serperApiKey, Math.min(limit * 2, 20));
+    rawResults = await searchViaSerper(pickedQuery, serperApiKey, Math.min(limit * 3, 25));
   } else {
-    rawResults = await searchViaDuckDuckGo(fullQuery, Math.min(limit * 3, 25));
+    rawResults = await searchViaDuckDuckGo(pickedQuery, Math.min(limit * 4, 30));
+    if (rawResults.length === 0) {
+      const fallbackQ = `${(query || 'new clothing brand').trim()} ${(city || 'Bengaluru').trim()} store`;
+      rawResults = await searchViaDuckDuckGo(fallbackQ, Math.min(limit * 4, 30));
+    }
   }
 
   const seen = new Set();
   const leads = [];
 
   for (const item of rawResults) {
+    if (LISTICLE_TITLE_RE.test(item.title || '')) continue;
     const norm = normalizeWebsite(item.url);
     if (!norm || isBlocked(norm.domain) || seen.has(norm.domain)) continue;
     seen.add(norm.domain);
@@ -93,6 +148,7 @@ export async function discoverLeads({ query, city = '', limit = 8, serperApiKey 
       website: norm.website,
       domain: norm.domain,
       snippet: item.snippet || '',
+      searchQuery: pickedQuery,
     });
     if (leads.length >= limit) break;
   }
@@ -145,7 +201,6 @@ async function searchViaDuckDuckGo(q, max) {
     const title = anchor.text().trim();
     const snippet = $(el).find('.result__snippet').text().trim();
 
-    // Unwrap DuckDuckGo uddg redirect parameter
     if (href.includes('uddg=')) {
       try {
         const parsed = new URL(href.startsWith('http') ? href : `https:${href}`);
