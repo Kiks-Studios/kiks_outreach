@@ -335,6 +335,33 @@ export async function analyzeWebsite(websiteUrl) {
   } else if (/wp-content\/themes/i.test(home.html)) {
     auditSignals.push('Running on a standard WordPress template — room for modern custom design, UI & faster performance');
   }
+
+  // Detect vibe-coded / AI-generated website clues
+  const vibeReasons = [];
+  if (/lovable\.dev|lovable\.app|gptengineer|bolt\.new|v0\.dev|replit\.app|emergent\.sh/i.test(home.html + ' ' + base)) {
+    vibeReasons.push('AI app-builder footprint (Lovable/Bolt/v0/Replit)');
+  }
+  if (/\.(vercel\.app|netlify\.app|framer\.website|github\.io)$/i.test(siteDomain)) {
+    vibeReasons.push(`still hosted on a preview subdomain (${siteDomain})`);
+  }
+  if (/vite\s*\+\s*react|create next app|lovable app|lorem ipsum|your@email\.com/i.test(home.html)) {
+    vibeReasons.push('default generator title or placeholder text left in the build');
+  }
+  if (/images\.unsplash\.com|images\.pexels\.com/i.test(home.html)) {
+    vibeReasons.push('using stock Unsplash/Pexels placeholder imagery instead of real brand shoots');
+  }
+  const hasPurpleNeonGradient = /(?:from|via|to)-(?:purple|violet|indigo|fuchsia)-[4-6]00/i.test(home.html);
+  const aiCopyHits = (home.html.match(/\b(revolutionize|elevate your|seamless experience|unlock the power|transform the way|cutting-edge|next-gen|reimagined)\b/gi) || []).length;
+  if (hasPurpleNeonGradient && aiCopyHits >= 1) {
+    vibeReasons.push('generic AI gradient Tailwind styling + boilerplate copy');
+  } else if (aiCopyHits >= 3) {
+    vibeReasons.push('heavy AI-boilerplate landing page copy');
+  }
+  if (vibeReasons.length > 0) {
+    auditSignals.push(
+      `VIBE-CODED SITE DETECTED (${vibeReasons.join('; ')}) — call out honestly that the site feels vibe coded and offer to design & build it properly`
+    );
+  }
   if (!socials.instagram) {
     auditSignals.push('No Instagram feed/link highlighted on homepage — strong opportunity for monthly reels & visual media support');
   }

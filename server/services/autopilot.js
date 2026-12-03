@@ -13,15 +13,63 @@ import { sendLeadEmail } from './mailer.js';
 import { sendWhatsAppDirect, getWhatsAppStatus, onWhatsAppConnected } from './whatsapp.js';
 import { getFollowUpStats, runDueFollowUps } from './followups.js';
 
-const EXTRA_NICHES = [
-  'new streetwear clothing brand',
-  'emerging D2C fashion label',
-  'homegrown skincare brand',
-  'boutique cafe coffee roaster',
-  'independent jewelry label',
-  'new fitness studio gym',
-  'emerging lifestyle D2C startup',
+const ROTATE_EVERY_WA = 100;
+
+const LEAD_TYPE_ROTATION = [
+  { niche: 'D2C clothing brands', city: 'Bengaluru' },
+  { niche: 'homegrown skincare brands', city: 'Bengaluru' },
+  { niche: 'boutique cafes & coffee roasters', city: 'Bengaluru' },
+  { niche: 'independent jewelry labels', city: 'Bengaluru' },
+  { niche: 'interior design & architecture studios', city: 'Bengaluru' },
+  { niche: 'new streetwear & sneaker brands', city: 'Mumbai' },
+  { niche: 'boutique fitness & pilates studios', city: 'Bengaluru' },
+  { niche: 'artisan food & beverage D2C startups', city: 'Mumbai' },
+  { niche: 'luxury home decor & ceramics brands', city: 'Delhi' },
+  { niche: 'new eyewear & accessories brands', city: 'Hyderabad' },
+  { niche: 'emerging wellness & supplement brands', city: 'Bengaluru' },
+  { niche: 'creative events & music festivals', city: 'Bengaluru' },
 ];
+
+function getTotalWaSentAllTime() {
+  const row = db
+    .prepare("SELECT COUNT(*) AS c FROM send_log WHERE channel = 'whatsapp' AND status = 'sent'")
+    .get();
+  return Number(row?.c || 0);
+}
+
+function getLeadTypeRotationState() {
+  const settings = getAllSettings();
+  const offset = Number(settings.rotation_offset || 0);
+  const totalWaSent = getTotalWaSentAllTime();
+  const bucket = Math.floor(totalWaSent / ROTATE_EVERY_WA);
+  const currentIndex = ((bucket + offset) % LEAD_TYPE_ROTATION.length + LEAD_TYPE_ROTATION.length) % LEAD_TYPE_ROTATION.length;
+  const nextIndex = (currentIndex + 1) % LEAD_TYPE_ROTATION.length;
+  const progressInCurrent = totalWaSent % ROTATE_EVERY_WA;
+
+  return {
+    everyWaMessages: ROTATE_EVERY_WA,
+    totalWaSent,
+    bucket,
+    progressInCurrent,
+    remainingBeforeSwitch: ROTATE_EVERY_WA - progressInCurrent,
+    currentIndex,
+    current: LEAD_TYPE_ROTATION[currentIndex],
+    next: LEAD_TYPE_ROTATION[nextIndex],
+    all: LEAD_TYPE_ROTATION,
+  };
+}
+
+export function advanceLeadTypeManually() {
+  const settings = getAllSettings();
+  const nextOffset = Number(settings.rotation_offset || 0) + 1;
+  updateSettings({ rotation_offset: String(nextOffset) });
+  const rot = getLeadTypeRotationState();
+  runtime.config.niche = rot.current.niche;
+  runtime.config.city = rot.current.city;
+  updateSettings({ autopilot_config: JSON.stringify(runtime.config) });
+  log('ok', `Lead type switched -> "${rot.current.niche}" (${rot.current.city})`);
+  return getAutopilotState();
+}
 
 const runtime = {
   running: false,
@@ -30,11 +78,12 @@ const runtime = {
   phase: 'idle',
   round: 0,
   queryCursor: 0,
+  lastRotationBucket: -1,
   emailBackoffUntil: 0,
   lastEmailError: '',
   config: {
-    niche: 'new clothing brand',
-    city: 'Bengaluru',
+    niche: LEAD_TYPE_ROTATION[0].niche,
+    city: LEAD_TYPE_ROTATION[0].city,
     limit: 8,
     tone: 'short',
     minFitScore: 60,
@@ -115,6 +164,7 @@ function getEmailAutopilotStatus() {
 }
 
 export function getAutopilotState() {
+  const rotation = getLeadTypeRotationState();
   return {
     running: runtime.running,
     phase: runtime.phase,
@@ -125,6 +175,7 @@ export function getAutopilotState() {
     whatsapp: getWhatsAppStatus(),
     email: getEmailAutopilotStatus(),
     followups: getFollowUpStats(),
+    rotation,
   };
 }
 
@@ -383,22 +434,32 @@ async function runAutopilotLoop() {
       }
     }
 
-    // Rotate base niche + early-stage search templates across rounds
-    const baseNiche =
-      runtime.round === 1 || !cfg.continuous
-        ? cfg.niche || 'new clothing brand'
-        : runtime.round <= 4
-          ? cfg.niche || EXTRA_NICHES[runtime.round % EXTRA_NICHES.length]
-          : EXTRA_NICHES[(runtime.round - 1) % EXTRA_NICHES.length];
+    // Auto-switch lead type (niche + city) every 100 WhatsApp messages sent!
+    const rot = getLeadTypeRotationState();
+    if (runtime.lastRotationBucket === -1) {
+      runtime.lastRotationBucket = rot.bucket;
+    } else if (rot.bucket > runtime.lastRotationBucket) {
+      runtime.lastRotationBucket = rot.bucket;
+      runtime.config.niche = rot.current.niche;
+      runtime.config.city = rot.current.city;
+      updateSettings({ autopilot_config: JSON.stringify(runtime.config) });
+      log(
+        'ok',
+        `100 WHATSAPP MILESTONE (${rot.totalWaSent} sent) — auto-switched lead type to "${rot.current.niche}" (${rot.current.city})!`
+      );
+    }
 
-    runtime.phase = `Round ${runtime.round}: hunting early-stage leads ("${baseNiche}")`;
+    const activeNiche = (runtime.config.niche || rot.current.niche).trim();
+    const activeCity = (runtime.config.city || rot.current.city).trim();
+
+    runtime.phase = `Round ${runtime.round}: hunting "${activeNiche}" in ${activeCity} (${rot.progressInCurrent}/100 WA in niche)`;
     const targetIds = new Set();
 
     // 1. Discover fresh early-stage brands
     try {
       const found = await discoverLeads({
-        query: baseNiche,
-        city: (cfg.city || '').trim(),
+        query: activeNiche,
+        city: activeCity,
         limit: cfg.limit,
         serperApiKey: settings.serper_api_key,
         queryIndex: runtime.queryCursor++,
@@ -415,8 +476,8 @@ async function runAutopilotLoop() {
           item.name,
           item.website,
           item.domain,
-          baseNiche,
-          (cfg.city || '').trim(),
+          activeNiche,
+          activeCity,
           item.snippet
         );
         if (res.changes > 0) newCount++;

@@ -33,6 +33,7 @@ import {
   autoBootAutopilot,
   setEmailAutopilotEnabled,
   runEmailAutopilotBatch,
+  advanceLeadTypeManually,
 } from './services/autopilot.js';
 import {
   getFollowUpStats,
@@ -155,6 +156,10 @@ app.post('/api/autopilot/email/toggle', (req, res) => {
 
 app.post('/api/autopilot/email/run', (_, res) => {
   res.json(runEmailAutopilotBatch());
+});
+
+app.post('/api/autopilot/rotation/next', (_, res) => {
+  res.json(advanceLeadTypeManually());
 });
 
 // 3-day automatic follow-ups status & manual trigger

@@ -77,6 +77,50 @@ export default function App() {
     delaySeconds: 30,
   });
 
+  // Track active 100-WA rotation index so Discover Leads & Autopilot auto-update when lead type rotates
+  const [lastSyncedRotIdx, setLastSyncedRotIdx] = useState(-1);
+
+  useEffect(() => {
+    const rot = autopilot.rotation;
+    if (!rot?.current) return;
+    if (rot.currentIndex !== lastSyncedRotIdx) {
+      setLastSyncedRotIdx(rot.currentIndex);
+      setQuery(rot.current.niche);
+      setCity(rot.current.city);
+      setAutoForm((prev) => ({
+        ...prev,
+        niche: rot.current.niche,
+        city: rot.current.city,
+      }));
+    }
+  }, [autopilot.rotation, lastSyncedRotIdx]);
+
+  const handleNextLeadType = async () => {
+    setBusy('rotate');
+    try {
+      const st = await api('/api/autopilot/rotation/next', { method: 'POST' });
+      setAutopilot(st);
+      if (st.rotation?.current) {
+        setLastSyncedRotIdx(st.rotation.currentIndex);
+        setQuery(st.rotation.current.niche);
+        setCity(st.rotation.current.city);
+        setAutoForm((prev) => ({
+          ...prev,
+          niche: st.rotation.current.niche,
+          city: st.rotation.current.city,
+        }));
+        flash(
+          'ok',
+          `Switched lead type to "${st.rotation.current.niche}" (${st.rotation.current.city}).`
+        );
+      }
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   // Discover form state
   const [query, setQuery] = useState('D2C clothing brands');
   const [city, setCity] = useState('Bengaluru');
@@ -662,14 +706,51 @@ export default function App() {
                 </p>
 
                 <div className="field">
-                  <label>Starting Niche (auto-rotates emerging niches in Continuous Mode)</label>
+                  <label>Active Lead Type (auto-switches every 100 WhatsApp messages)</label>
                   <input
                     className="input"
                     value={autoForm.niche}
                     onChange={(e) => setAutoForm({ ...autoForm, niche: e.target.value })}
-                    placeholder="new clothing brand"
+                    placeholder="D2C clothing brands"
                   />
                 </div>
+                {autopilot.rotation && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 6,
+                      border: '1px solid var(--line)',
+                      background: 'var(--bg)',
+                      marginBottom: 14,
+                      fontSize: '0.76rem',
+                      color: 'var(--muted)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <span>
+                      <strong style={{ color: 'var(--ink)' }}>
+                        {autopilot.rotation.progressInCurrent} / {autopilot.rotation.everyWaMessages} WA
+                      </strong>{' '}
+                      sent in this niche · Next:{' '}
+                      <span style={{ color: 'var(--ink)' }}>
+                        {autopilot.rotation.next?.niche} ({autopilot.rotation.next?.city})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleNextLeadType}
+                      disabled={busy === 'rotate'}
+                    >
+                      <RefreshCw size={12} className={busy === 'rotate' ? 'spin' : ''} />
+                      <span>Next Lead Type</span>
+                    </button>
+                  </div>
+                )}
 
                 <div className="grid-2" style={{ gap: 12 }}>
                   <div className="field">
@@ -1169,10 +1250,53 @@ export default function App() {
 
             <div className="grid-2">
               <form className="card" onSubmit={handleDiscover}>
-                <h2 className="card-title">Auto-Find by Niche &amp; City</h2>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+                  <h2 className="card-title" style={{ margin: 0 }}>Auto-Find by Niche &amp; City</h2>
+                  {autopilot.rotation && (
+                    <span className="pill sent">
+                      {autopilot.rotation.progressInCurrent}/{autopilot.rotation.everyWaMessages} WA
+                    </span>
+                  )}
+                </div>
                 <p className="card-desc">
-                  Filters out marketplaces &amp; directories so you get real brand domains.
+                  Filters out marketplaces &amp; directories so you get real brand domains. Auto-switches lead type after every 100 WhatsApp messages sent.
                 </p>
+
+                {autopilot.rotation && (
+                  <div
+                    style={{
+                      padding: '9px 12px',
+                      borderRadius: 6,
+                      border: '1px solid var(--line)',
+                      background: 'var(--bg)',
+                      marginBottom: 14,
+                      fontSize: '0.76rem',
+                      color: 'var(--muted)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <span>
+                      Next auto-switch in{' '}
+                      <strong style={{ color: 'var(--ink)' }}>
+                        {autopilot.rotation.remainingBeforeSwitch} WA
+                      </strong>{' '}
+                      → {autopilot.rotation.next?.niche} ({autopilot.rotation.next?.city})
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleNextLeadType}
+                      disabled={busy === 'rotate'}
+                    >
+                      <RefreshCw size={12} className={busy === 'rotate' ? 'spin' : ''} />
+                      <span>Switch Now</span>
+                    </button>
+                  </div>
+                )}
 
                 <div className="field">
                   <label>Niche / Target Audience</label>
