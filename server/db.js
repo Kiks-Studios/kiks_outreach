@@ -75,6 +75,7 @@ ensureColumn('leads', 'wa_followup_sent_at', "TEXT DEFAULT ''");
 ensureColumn('leads', 'replied_at', "TEXT DEFAULT ''");
 ensureColumn('leads', 'fit_score', 'INTEGER DEFAULT 0');
 ensureColumn('leads', 'fit_reason', "TEXT DEFAULT ''");
+ensureColumn('leads', 'founder_name', "TEXT DEFAULT ''");
 ensureColumn('send_log', 'channel', "TEXT DEFAULT 'email'");
 
 const DEFAULT_STUDIO_PROFILE = `Kiks Studios (www.kiksstudios.com) — founder-led media, design, development & AI studio ("One studio for everything you put out").

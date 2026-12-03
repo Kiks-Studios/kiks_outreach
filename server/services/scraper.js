@@ -159,6 +159,76 @@ function extractPhones(rawHtml, visibleText) {
   return ordered.map((x) => x.digits).slice(0, 5);
 }
 
+const GENERIC_EMAIL_PREFIXES = new Set([
+  'hello', 'hi', 'hey', 'info', 'contact', 'support', 'care', 'customercare',
+  'customerservice', 'help', 'admin', 'sales', 'marketing', 'team', 'shop',
+  'store', 'orders', 'order', 'mail', 'office', 'press', 'media', 'pr',
+  'collab', 'collabs', 'partnerships', 'founder', 'founders', 'ceo', 'owner',
+  'privacy', 'legal', 'billing', 'accounts', 'hr', 'careers', 'jobs', 'enquiry',
+  'enquiries', 'inquiry', 'inquiries', 'studio', 'brand', 'connect', 'reach',
+  'service', 'services', 'feedback', 'custom', 'bespoke', 'your', 'email', 'test',
+]);
+
+const BAD_NAME_WORDS = new Set([
+  'the', 'our', 'this', 'that', 'with', 'from', 'into', 'about', 'brand', 'studio',
+  'india', 'bengaluru', 'mumbai', 'delhi', 'fashion', 'clothing', 'label', 'store',
+  'shop', 'team', 'founders', 'founder', 'company', 'private', 'limited', 'women',
+  'men', 'design', 'creative', 'quality', 'modern', 'sustainable', 'artisan',
+  'handcrafted', 'luxury', 'homegrown', 'craft', 'story', 'mission', 'vision',
+]);
+
+function cleanCandidateFirstName(raw) {
+  const first = String(raw || '')
+    .trim()
+    .split(/\s+/)[0]
+    ?.replace(/[^a-zA-Z]/g, '');
+  if (!first || first.length < 3 || first.length > 16) return '';
+  if (BAD_NAME_WORDS.has(first.toLowerCase())) return '';
+  return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+}
+
+/** Extract likely founder/owner first name from JSON-LD, About/Story copy, or personal email */
+function extractFounderName(rawHtml, fullText, primaryEmail = '') {
+  // 1. JSON-LD founder / creator Person name
+  const jsonLdRe = /"founder"\s*:\s*\{[^}]*"name"\s*:\s*"([A-Z][a-z]{2,15}(?:\s+[A-Z][a-z]{1,15})?)"/i;
+  const mLd = jsonLdRe.exec(rawHtml);
+  if (mLd) {
+    const n = cleanCandidateFirstName(mLd[1]);
+    if (n) return n;
+  }
+
+  // 2. Explicit founder/owner mentions in About / Story / Homepage text
+  const patterns = [
+    /\b(?:co-?founded|founded|started|created|conceptualized|launched)\s+by\s+([A-Z][a-z]{2,15})(?:\s+[A-Z][a-z]{1,15})?/g,
+    /\b(?:founder|co-?founder|owner|creative director)\s*(?:&amp;|&|and)?\s*(?:ceo|designer|founder)?\s*[:,\-–—]\s*([A-Z][a-z]{2,15})(?:\s+[A-Z][a-z]{1,15})?/gi,
+    /\b([A-Z][a-z]{2,15})\s+[A-Z][a-z]{2,15}\s*,\s*(?:co-?founder|founder|owner)\b/g,
+    /\b(?:hi|hello|hey),?\s*i['’]?m\s+([A-Z][a-z]{2,15})\b/gi,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(fullText)) !== null) {
+      const n = cleanCandidateFirstName(m[1]);
+      if (n) return n;
+    }
+  }
+
+  // 3. Personal business email prefix (e.g. ananya@brand.com or rohit.sharma@brand.com)
+  if (primaryEmail && primaryEmail.includes('@')) {
+    const local = primaryEmail.split('@')[0].toLowerCase();
+    const token = local.split(/[._\-+]/)[0];
+    if (
+      token &&
+      /^[a-z]{3,14}$/.test(token) &&
+      !GENERIC_EMAIL_PREFIXES.has(local) &&
+      !GENERIC_EMAIL_PREFIXES.has(token)
+    ) {
+      return token.charAt(0).toUpperCase() + token.slice(1);
+    }
+  }
+
+  return '';
+}
+
 /** Fallback: check public web index for "@domain.com" if the website itself hides emails */
 async function findDomainEmailsOnWeb(domain) {
   try {
@@ -210,7 +280,7 @@ export async function analyzeWebsite(websiteUrl) {
     if (low.includes('wa.me/') || low.includes('api.whatsapp.com')) socials.whatsapp = href;
 
     if (
-      (low.includes('contact') || low.includes('about') || low.includes('privacy') || low.includes('terms')) &&
+      (low.includes('contact') || low.includes('about') || low.includes('story') || low.includes('founder') || low.includes('privacy') || low.includes('terms')) &&
       !low.startsWith('mailto:') &&
       !low.startsWith('tel:') &&
       !low.startsWith('#')
@@ -226,14 +296,17 @@ export async function analyzeWebsite(websiteUrl) {
     }
   });
 
-  // Always include common D2C / Shopify contact & policy paths (most reliable email sources!)
+  // Always include common D2C / Shopify contact, story & policy paths (best sources for emails + founder names)
   const commonPaths = [
     '/contact',
     '/contact-us',
     '/pages/contact-us',
     '/pages/contact',
     '/pages/about-us',
+    '/pages/our-story',
     '/about',
+    '/about-us',
+    '/our-story',
     '/policies/contact-information',
     '/policies/privacy-policy',
   ];
@@ -299,8 +372,8 @@ export async function analyzeWebsite(websiteUrl) {
     auditSignals.push('Pre-launch waitlist stage — strong window for brand identity polish, custom launch website, and launch shoot/reels');
   }
 
-  // Check if homepage already yielded a same-domain email; still crawl contact/about in parallel for better intel
-  const targets = [...subpageCandidates].slice(0, 8);
+  // Check if homepage already yielded a same-domain email; still crawl contact/about/story in parallel for better intel
+  const targets = [...subpageCandidates].slice(0, 10);
   const subResults = await Promise.allSettled(targets.map((u) => fetchHtml(u, 6000)));
 
   let subText = '';
@@ -310,26 +383,30 @@ export async function analyzeWebsite(websiteUrl) {
       const $s = cheerio.load(r.value.html);
       $s('a[href^="mailto:"]').each((_, el) => rawEmailSources.push($s(el).attr('href') || ''));
       $s('script, style, noscript, svg').remove();
-      if (subText.length < 1600) {
-        subText += ' ' + $s('body').text().replace(/\s+/g, ' ').trim().slice(0, 700);
+      if (subText.length < 2200) {
+        subText += ' ' + $s('body').text().replace(/\s+/g, ' ').trim().slice(0, 800);
       }
     }
   }
 
-  let emails = extractEmails(rawEmailSources.join('\n'), siteDomain);
-  const phones = extractPhones(rawEmailSources.join('\n'), `${bodyText}\n${subText}`);
+  const allRawHtml = rawEmailSources.join('\n');
+  let emails = extractEmails(allRawHtml, siteDomain);
+  const phones = extractPhones(allRawHtml, `${bodyText}\n${subText}`);
 
   // If website hid emails behind JS/forms, search publicly indexed "@domain.com" addresses
   if (emails.length === 0) {
     emails = await findDomainEmailsOnWeb(siteDomain);
   }
 
+  const founderName = extractFounderName(allRawHtml, `${bodyText}\n${subText}`, emails[0] || '');
+
   const combinedExcerpt = [
     title ? `Title: ${title}` : '',
     metaDesc ? `Meta: ${metaDesc}` : '',
+    founderName ? `Detected Founder/Owner: ${founderName}` : '',
     headings.length ? `Headings: ${headings.slice(0, 10).join(' | ')}` : '',
     `Copy: ${bodyText.slice(0, 2200)}`,
-    subText ? `Subpages: ${subText.slice(0, 1200)}` : '',
+    subText ? `Subpages: ${subText.slice(0, 1500)}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -338,6 +415,7 @@ export async function analyzeWebsite(websiteUrl) {
 
   return {
     name: brandName.slice(0, 48),
+    founder_name: founderName,
     title,
     metaDesc,
     stage,
@@ -347,6 +425,6 @@ export async function analyzeWebsite(websiteUrl) {
     primary_phone: phones[0] || '',
     socials,
     audit_signals: auditSignals,
-    raw_excerpt: combinedExcerpt.slice(0, 4000),
+    raw_excerpt: combinedExcerpt.slice(0, 4200),
   };
 }

@@ -25,11 +25,13 @@ const EXTRA_NICHES = [
 
 const runtime = {
   running: false,
+  emailBatchRunning: false,
   abort: false,
   phase: 'idle',
   round: 0,
   queryCursor: 0,
   emailBackoffUntil: 0,
+  lastEmailError: '',
   config: {
     niche: 'new clothing brand',
     city: 'Bengaluru',
@@ -70,6 +72,48 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getEmailAutopilotStatus() {
+  const settings = getAllSettings();
+  const provider = settings.email_provider || 'resend';
+  const configured =
+    provider === 'resend' ? Boolean(settings.resend_api_key) : Boolean(settings.smtp_pass);
+  const sentToday = getSentTodayCount();
+  const dailyCap = Number(settings.daily_send_limit || 25);
+  const minFit = Number(runtime.config.minFitScore ?? 60);
+  const queued =
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM leads
+         WHERE status NOT IN ('skipped')
+           AND sent_at = ''
+           AND primary_email != ''
+           AND (fit_score >= ? OR fit_score = 0)`
+      )
+      .get(minFit)?.c || 0;
+
+  let status = 'disconnected';
+  if (!configured) status = 'setup_needed';
+  else if (!runtime.config.sendEmail) status = 'paused';
+  else if (sentToday >= dailyCap) status = 'cap_reached';
+  else if (Date.now() < runtime.emailBackoffUntil) status = 'dns_pending';
+  else if (runtime.emailBatchRunning || runtime.running) status = 'active';
+  else status = 'ready';
+
+  return {
+    status,
+    enabled: Boolean(runtime.config.sendEmail),
+    configured,
+    provider,
+    fromEmail: settings.from_email || settings.smtp_user || '',
+    sentToday,
+    dailyCap,
+    queued: Number(queued),
+    batchRunning: runtime.emailBatchRunning,
+    backoffActive: Date.now() < runtime.emailBackoffUntil,
+    lastError: runtime.lastEmailError,
+  };
+}
+
 export function getAutopilotState() {
   return {
     running: runtime.running,
@@ -79,8 +123,129 @@ export function getAutopilotState() {
     stats: runtime.stats,
     logs: runtime.logs.slice(0, 80),
     whatsapp: getWhatsAppStatus(),
+    email: getEmailAutopilotStatus(),
     followups: getFollowUpStats(),
   };
+}
+
+export function setEmailAutopilotEnabled(enabled) {
+  runtime.config.sendEmail = Boolean(enabled);
+  if (runtime.config.sendEmail) {
+    runtime.emailBackoffUntil = 0;
+    runtime.lastEmailError = '';
+  }
+  updateSettings({ autopilot_config: JSON.stringify(runtime.config) });
+  log(
+    runtime.config.sendEmail ? 'ok' : 'warn',
+    runtime.config.sendEmail
+      ? 'Email Autopilot ENABLED (25/day cap).'
+      : 'Email Autopilot PAUSED (WhatsApp Autopilot unaffected).'
+  );
+  return getAutopilotState();
+}
+
+export function runEmailAutopilotBatch() {
+  if (runtime.emailBatchRunning) {
+    return getAutopilotState();
+  }
+  runtime.config.sendEmail = true;
+  runtime.emailBackoffUntil = 0;
+  runtime.lastEmailError = '';
+  updateSettings({ autopilot_config: JSON.stringify(runtime.config) });
+
+  (async () => {
+    runtime.emailBatchRunning = true;
+    try {
+      const settings = getAllSettings();
+      const provider = settings.email_provider || 'resend';
+      const configured =
+        provider === 'resend' ? Boolean(settings.resend_api_key) : Boolean(settings.smtp_pass);
+      if (!configured) {
+        runtime.lastEmailError = 'Configure your Resend API key or SMTP password in Settings first.';
+        log('err', runtime.lastEmailError);
+        return;
+      }
+
+      const dailyCap = Number(settings.daily_send_limit || 25);
+      const minFit = Number(runtime.config.minFitScore ?? 60);
+      const rows = db
+        .prepare(
+          `SELECT * FROM leads
+           WHERE status NOT IN ('skipped')
+             AND sent_at = ''
+             AND primary_email != ''
+             AND subject != ''
+             AND body != ''
+             AND fit_score >= ?
+           ORDER BY fit_score DESC, id DESC
+           LIMIT ?`
+        )
+        .all(minFit, dailyCap);
+
+      if (rows.length === 0) {
+        log('info', 'Email Autopilot: no unsent qualified email drafts waiting right now.');
+        return;
+      }
+
+      log('info', `Email Autopilot started — processing up to ${rows.length} qualified lead(s) (cap ${dailyCap}/day).`);
+
+      for (const row of rows) {
+        if (!runtime.config.sendEmail) break;
+        const sentToday = getSentTodayCount();
+        if (sentToday >= dailyCap) {
+          log('warn', `Email daily cap reached (${sentToday}/${dailyCap}) — stopping email batch for today.`);
+          break;
+        }
+
+        const alreadyEmailed = db
+          .prepare(
+            "SELECT id FROM send_log WHERE lower(to_email) = lower(?) AND status = 'sent' AND (channel IS NULL OR channel = 'email')"
+          )
+          .get(row.primary_email);
+        if (alreadyEmailed) continue;
+
+        try {
+          const info = await sendLeadEmail({
+            settings,
+            to: row.primary_email,
+            subject: row.subject,
+            body: row.body,
+          });
+          db.prepare(
+            `INSERT INTO send_log (lead_id, channel, to_email, subject, status, message_id)
+             VALUES (?, 'email', ?, ?, 'sent', ?)`
+          ).run(row.id, row.primary_email, row.subject, info.messageId);
+          db.prepare(
+            `UPDATE leads SET status = 'sent', sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+          ).run(row.id);
+          runtime.stats.emailsSent++;
+          runtime.lastEmailError = '';
+          log('ok', `EMAIL SENT (${sentToday + 1}/${dailyCap}) -> ${row.primary_email} (${row.name})`);
+          await sleep(10000 + Math.floor(Math.random() * 8000));
+        } catch (err) {
+          runtime.lastEmailError = err.message;
+          db.prepare(
+            `INSERT INTO send_log (lead_id, channel, to_email, subject, status, error)
+             VALUES (?, 'email', ?, ?, 'failed', ?)`
+          ).run(row.id, row.primary_email, row.subject, err.message);
+          runtime.stats.errors++;
+          if (/not verified|verify a domain|testing emails/i.test(err.message)) {
+            runtime.emailBackoffUntil = Date.now() + 10 * 60 * 1000;
+            log('warn', `Email Autopilot paused 10 min: ${err.message}`);
+            break;
+          }
+          log('err', `Email failed (${row.primary_email}): ${err.message}`);
+        }
+      }
+    } finally {
+      runtime.emailBatchRunning = false;
+    }
+  })().catch((err) => {
+    runtime.lastEmailError = err.message;
+    runtime.emailBatchRunning = false;
+  });
+
+  return getAutopilotState();
 }
 
 export function stopAutopilot() {
@@ -336,7 +501,7 @@ async function runAutopilotLoop() {
 
           db.prepare(`
             UPDATE leads
-            SET name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
+            SET name = ?, founder_name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
                 socials = ?, audit_signals = ?, raw_excerpt = ?, stage = ?,
                 fit_score = ?, fit_reason = ?, usp_summary = ?, pitch_angle = ?,
                 tone = ?, subject = ?, body = ?, followup_body = ?,
@@ -345,6 +510,7 @@ async function runAutopilotLoop() {
             WHERE id = ?
           `).run(
             merged.name,
+            pitch.founder_name || scraped.founder_name || lead.founder_name || '',
             JSON.stringify(scraped.emails),
             primaryEmail,
             JSON.stringify(scraped.phones || []),
@@ -439,9 +605,11 @@ async function runAutopilotLoop() {
               `UPDATE leads SET status = 'sent', sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
             ).run(id);
             runtime.stats.emailsSent++;
+            runtime.lastEmailError = '';
             didSendAny = true;
             log('ok', `EMAIL SENT (${sentToday + 1}/${dailyEmailCap}) -> ${lead.primary_email}`);
           } catch (err) {
+            runtime.lastEmailError = err.message;
             db.prepare(
               `INSERT INTO send_log (lead_id, channel, to_email, subject, status, error)
                VALUES (?, 'email', ?, ?, 'failed', ?)`

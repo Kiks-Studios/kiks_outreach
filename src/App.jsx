@@ -400,6 +400,38 @@ export default function App() {
     setAutopilot(st);
   };
 
+  const handleToggleEmailAutopilot = async (enabled) => {
+    setBusy('email-auto');
+    try {
+      const st = await api('/api/autopilot/email/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      setAutopilot(st);
+      setAutoForm((prev) => ({ ...prev, sendEmail: enabled }));
+      flash('ok', enabled ? 'Email Autopilot enabled (25/day cap).' : 'Email Autopilot paused.');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleRunEmailAutopilot = async () => {
+    setBusy('email-run');
+    setBanner(null);
+    try {
+      const st = await api('/api/autopilot/email/run', { method: 'POST' });
+      setAutopilot(st);
+      setAutoForm((prev) => ({ ...prev, sendEmail: true }));
+      flash('ok', 'Email Autopilot batch started — sending queued qualified emails (max 25/day).');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const handleRunFollowUps = async () => {
     setBusy('followups');
     setBanner(null);
@@ -753,110 +785,255 @@ export default function App() {
                 </div>
               </form>
 
-              {/* Direct WhatsApp Session Linker (Scan QR Once) */}
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <h2 className="card-title">Direct WhatsApp Automation</h2>
-                    <span
-                      className={`pill ${
-                        autopilot.whatsapp?.status === 'connected'
-                          ? 'sent'
-                          : autopilot.whatsapp?.status === 'qr'
-                            ? 'drafted'
-                            : ''
-                      }`}
-                    >
-                      {autopilot.whatsapp?.status || 'disconnected'}
-                    </span>
-                  </div>
-                  <p className="card-desc">
-                    Scan once with WhatsApp on your phone (Linked Devices → Link a Device). Your session stays saved locally so Autopilot sends WhatsApp DMs directly with zero clicks.
-                  </p>
+              {/* Right Column: Direct WhatsApp Automation + Direct Email Automation stacked */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+                {/* Direct WhatsApp Session Linker (Scan QR Once) */}
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <h2 className="card-title">Direct WhatsApp Automation</h2>
+                      <span
+                        className={`pill ${
+                          autopilot.whatsapp?.status === 'connected'
+                            ? 'sent'
+                            : autopilot.whatsapp?.status === 'qr'
+                              ? 'drafted'
+                              : ''
+                        }`}
+                      >
+                        {autopilot.whatsapp?.status || 'disconnected'}
+                      </span>
+                    </div>
+                    <p className="card-desc">
+                      Scan once with WhatsApp on your phone (Linked Devices → Link a Device). Your session stays saved locally so Autopilot sends WhatsApp DMs directly with no daily cap.
+                    </p>
 
-                  {autopilot.whatsapp?.status === 'connected' ? (
-                    <div
-                      style={{
-                        padding: 16,
-                        borderRadius: 6,
-                        border: '1px solid rgba(52, 211, 153, 0.35)',
-                        background: 'rgba(52, 211, 153, 0.06)',
-                        marginBottom: 16,
-                      }}
-                    >
-                      <div style={{ fontWeight: 600, color: 'var(--ok)', marginBottom: 4 }}>
-                        WhatsApp Connected &amp; Ready
-                      </div>
-                      <div style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem', color: 'var(--muted)' }}>
-                        Account: +{autopilot.whatsapp.mePhone}
-                        {autopilot.whatsapp.meName ? ` (${autopilot.whatsapp.meName})` : ''}
-                      </div>
-                    </div>
-                  ) : autopilot.whatsapp?.qrDataUrl ? (
-                    <div style={{ textAlign: 'center', padding: '8px 0 16px' }}>
-                      <img
-                        src={autopilot.whatsapp.qrDataUrl}
-                        alt="Scan with WhatsApp Linked Devices"
+                    {autopilot.whatsapp?.status === 'connected' ? (
+                      <div
                         style={{
-                          width: 220,
-                          height: 220,
-                          borderRadius: 8,
-                          background: '#fff',
-                          padding: 6,
+                          padding: 16,
+                          borderRadius: 6,
+                          border: '1px solid rgba(52, 211, 153, 0.35)',
+                          background: 'rgba(52, 211, 153, 0.06)',
+                          marginBottom: 16,
                         }}
-                      />
-                      <div style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--muted)', marginTop: 8 }}>
-                        Open WhatsApp on phone → Settings → Linked Devices → Link a Device
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      style={{
-                        padding: 20,
-                        borderRadius: 6,
-                        border: '1px dashed var(--line-strong)',
-                        color: 'var(--muted)',
-                        fontSize: '0.83rem',
-                        marginBottom: 16,
-                      }}
-                    >
-                      {autopilot.whatsapp?.status === 'connecting'
-                        ? 'Connecting to WhatsApp servers and generating QR code...'
-                        : 'Not linked yet. Click "Link WhatsApp (QR)" below to pair your number in 10 seconds.'}
-                      {autopilot.whatsapp?.lastError && (
-                        <div style={{ color: 'var(--err)', marginTop: 8, fontSize: '0.78rem' }}>
-                          {autopilot.whatsapp.lastError}
+                      >
+                        <div style={{ fontWeight: 600, color: 'var(--ok)', marginBottom: 4 }}>
+                          WhatsApp Connected &amp; Ready
                         </div>
-                      )}
-                    </div>
-                  )}
+                        <div style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem', color: 'var(--muted)' }}>
+                          Account: +{autopilot.whatsapp.mePhone}
+                          {autopilot.whatsapp.meName ? ` (${autopilot.whatsapp.meName})` : ''}
+                        </div>
+                      </div>
+                    ) : autopilot.whatsapp?.qrDataUrl ? (
+                      <div style={{ textAlign: 'center', padding: '8px 0 16px' }}>
+                        <img
+                          src={autopilot.whatsapp.qrDataUrl}
+                          alt="Scan with WhatsApp Linked Devices"
+                          style={{
+                            width: 220,
+                            height: 220,
+                            borderRadius: 8,
+                            background: '#fff',
+                            padding: 6,
+                          }}
+                        />
+                        <div style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--muted)', marginTop: 8 }}>
+                          Open WhatsApp on phone → Settings → Linked Devices → Link a Device
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          padding: 20,
+                          borderRadius: 6,
+                          border: '1px dashed var(--line-strong)',
+                          color: 'var(--muted)',
+                          fontSize: '0.83rem',
+                          marginBottom: 16,
+                        }}
+                      >
+                        {autopilot.whatsapp?.status === 'connecting'
+                          ? 'Connecting to WhatsApp servers and generating QR code...'
+                          : 'Not linked yet. Click "Link WhatsApp (QR)" below to pair your number in 10 seconds.'}
+                        {autopilot.whatsapp?.lastError && (
+                          <div style={{ color: 'var(--err)', marginTop: 8, fontSize: '0.78rem' }}>
+                            {autopilot.whatsapp.lastError}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10 }}>
+                    {autopilot.whatsapp?.status === 'connected' ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={handleDisconnectWhatsApp}
+                        disabled={busy === 'wa-unlink'}
+                      >
+                        <Unlink size={14} /> Unlink WhatsApp
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={handleLinkWhatsApp}
+                        disabled={busy === 'wa-link'}
+                      >
+                        <QrCode size={14} />
+                        <span>
+                          {autopilot.whatsapp?.status === 'qr'
+                            ? 'Waiting for QR Scan...'
+                            : 'Link WhatsApp (Show QR)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 10 }}>
-                  {autopilot.whatsapp?.status === 'connected' ? (
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={handleDisconnectWhatsApp}
-                      disabled={busy === 'wa-unlink'}
-                    >
-                      <Unlink size={14} /> Unlink WhatsApp
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={handleLinkWhatsApp}
-                      disabled={busy === 'wa-link'}
-                    >
-                      <QrCode size={14} />
-                      <span>
-                        {autopilot.whatsapp?.status === 'qr'
-                          ? 'Waiting for QR Scan...'
-                          : 'Link WhatsApp (Show QR)'}
+                {/* Direct Email Automation Card (25/day spam-safe cap) */}
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <h2 className="card-title">Direct Email Automation</h2>
+                      <span
+                        className={`pill ${
+                          autopilot.email?.status === 'active' || autopilot.email?.status === 'ready'
+                            ? 'sent'
+                            : autopilot.email?.status === 'cap_reached' || autopilot.email?.status === 'dns_pending'
+                              ? 'drafted'
+                              : ''
+                        }`}
+                      >
+                        {autopilot.email?.status === 'active'
+                          ? 'active'
+                          : autopilot.email?.status === 'ready'
+                            ? 'ready'
+                            : autopilot.email?.status === 'cap_reached'
+                              ? '25/25 cap reached'
+                              : autopilot.email?.status === 'dns_pending'
+                                ? 'verifying dns'
+                                : autopilot.email?.status === 'paused'
+                                  ? 'paused'
+                                  : 'setup needed'}
                       </span>
-                    </button>
-                  )}
+                    </div>
+                    <p className="card-desc">
+                      Automatically emails qualified leads and 3-day follow-ups directly from your studio domain — strictly capped at {autopilot.email?.dailyCap || 25}/day to keep out of spam.
+                    </p>
+
+                    {autopilot.email?.configured ? (
+                      <div
+                        style={{
+                          padding: 16,
+                          borderRadius: 6,
+                          border:
+                            autopilot.email.status === 'dns_pending' || autopilot.email.status === 'paused'
+                              ? '1px solid rgba(251, 191, 36, 0.35)'
+                              : '1px solid rgba(52, 211, 153, 0.35)',
+                          background:
+                            autopilot.email.status === 'dns_pending' || autopilot.email.status === 'paused'
+                              ? 'rgba(251, 191, 36, 0.06)'
+                              : 'rgba(52, 211, 153, 0.06)',
+                          marginBottom: 16,
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontWeight: 600,
+                            color:
+                              autopilot.email.status === 'dns_pending' || autopilot.email.status === 'paused'
+                                ? 'var(--warn)'
+                                : 'var(--ok)',
+                            marginBottom: 4,
+                          }}
+                        >
+                          {autopilot.email.status === 'paused'
+                            ? 'Email Autopilot Paused'
+                            : autopilot.email.status === 'dns_pending'
+                              ? 'Waiting for Domain DNS Verification (auto-retries every 10 min)'
+                              : autopilot.email.status === 'cap_reached'
+                                ? 'Daily 25-Email Cap Reached (resumes tomorrow)'
+                                : 'Email Autopilot Ready & Active'}
+                        </div>
+                        <div style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem', color: 'var(--muted)' }}>
+                          From: {autopilot.email.fromEmail || settings.from_email} ({autopilot.email.provider === 'resend' ? 'Resend API' : 'SMTP'})
+                        </div>
+                        <div style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem', color: 'var(--muted)', marginTop: 4 }}>
+                          Sent today: {autopilot.email.sentToday || 0} / {autopilot.email.dailyCap || 25} · Queued qualified leads: {autopilot.email.queued || 0}
+                        </div>
+                        {autopilot.email.lastError && (
+                          <div style={{ color: 'var(--err)', marginTop: 8, fontSize: '0.76rem' }}>
+                            Last note: {autopilot.email.lastError}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          padding: 18,
+                          borderRadius: 6,
+                          border: '1px dashed var(--line-strong)',
+                          color: 'var(--muted)',
+                          fontSize: '0.83rem',
+                          marginBottom: 16,
+                        }}
+                      >
+                        No email provider configured yet. Add your Resend API key or SMTP credentials in Settings to activate Email Autopilot.
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                    {autopilot.email?.configured ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={handleRunEmailAutopilot}
+                          disabled={busy === 'email-run' || autopilot.email?.batchRunning}
+                        >
+                          {autopilot.email?.batchRunning ? (
+                            <RefreshCw size={14} className="spin" />
+                          ) : (
+                            <Mail size={14} />
+                          )}
+                          <span>
+                            {autopilot.email?.batchRunning
+                              ? 'Sending Email Batch...'
+                              : 'Run Email Autopilot Now'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={autopilot.email?.enabled ? 'btn btn-danger' : 'btn'}
+                          onClick={() => handleToggleEmailAutopilot(!autopilot.email?.enabled)}
+                          disabled={busy === 'email-auto'}
+                        >
+                          {autopilot.email?.enabled ? (
+                            <>
+                              <Square size={13} /> Pause Email Autopilot
+                            </>
+                          ) : (
+                            <>
+                              <Zap size={13} /> Resume Email Autopilot
+                            </>
+                          )}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => setTab('settings')}
+                      >
+                        <SettingsIcon size={14} /> Configure Email in Settings
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

@@ -126,9 +126,12 @@ export async function runDueFollowUps({ onLog } = {}) {
         const waToday = getWaSentTodayCount();
         if (waCap > 0 && waToday >= waCap) break;
 
+        const greetTarget =
+          (lead.founder_name || '').trim() ||
+          (lead.name && lead.name.length <= 36 ? lead.name.trim() : 'team');
         const text =
           (lead.whatsapp_followup || '').trim() ||
-          `Hey, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`;
+          `Hey ${greetTarget}, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`;
 
         try {
           const info = await sendWhatsAppDirect({

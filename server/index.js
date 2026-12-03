@@ -31,6 +31,8 @@ import {
   startAutopilot,
   stopAutopilot,
   autoBootAutopilot,
+  setEmailAutopilotEnabled,
+  runEmailAutopilotBatch,
 } from './services/autopilot.js';
 import {
   getFollowUpStats,
@@ -146,6 +148,15 @@ app.post('/api/autopilot/stop', (_, res) => {
   res.json(stopAutopilot());
 });
 
+app.post('/api/autopilot/email/toggle', (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  res.json(setEmailAutopilotEnabled(enabled));
+});
+
+app.post('/api/autopilot/email/run', (_, res) => {
+  res.json(runEmailAutopilotBatch());
+});
+
 // 3-day automatic follow-ups status & manual trigger
 app.get('/api/followups/status', (_, res) => {
   res.json(getFollowUpStats());
@@ -211,7 +222,7 @@ app.post('/api/leads/discover', async (req, res) => {
           });
           db.prepare(`
             UPDATE leads
-            SET name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
+            SET name = ?, founder_name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
                 socials = ?, audit_signals = ?, raw_excerpt = ?, stage = ?,
                 fit_score = ?, fit_reason = ?, usp_summary = ?, pitch_angle = ?, tone = 'short',
                 subject = ?, body = ?, followup_body = ?, whatsapp_message = ?, whatsapp_followup = ?,
@@ -219,6 +230,7 @@ app.post('/api/leads/discover', async (req, res) => {
             WHERE id = ?
           `).run(
             merged.name,
+            pitch.founder_name || scraped.founder_name || '',
             JSON.stringify(scraped.emails),
             merged.primary_email,
             JSON.stringify(scraped.phones || []),
@@ -291,7 +303,7 @@ app.post('/api/leads/analyze-all', async (req, res) => {
 
           db.prepare(`
             UPDATE leads
-            SET name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
+            SET name = ?, founder_name = ?, emails = ?, primary_email = ?, phones = ?, primary_phone = ?,
                 socials = ?, audit_signals = ?, raw_excerpt = ?, stage = ?,
                 fit_score = ?, fit_reason = ?, usp_summary = ?, pitch_angle = ?, subject = ?, body = ?,
                 followup_body = ?, whatsapp_message = ?, whatsapp_followup = ?,
@@ -300,6 +312,7 @@ app.post('/api/leads/analyze-all', async (req, res) => {
             WHERE id = ?
           `).run(
             merged.name,
+            pitch.founder_name || scraped.founder_name || lead.founder_name || '',
             JSON.stringify(scraped.emails),
             primaryEmail,
             JSON.stringify(scraped.phones || []),
@@ -402,6 +415,7 @@ app.post('/api/leads/:id/analyze', async (req, res) => {
     db.prepare(`
       UPDATE leads
       SET name = ?,
+          founder_name = ?,
           emails = ?,
           primary_email = ?,
           phones = ?,
@@ -425,6 +439,7 @@ app.post('/api/leads/:id/analyze', async (req, res) => {
       WHERE id = ?
     `).run(
       mergedLead.name,
+      pitch.founder_name || scraped.founder_name || existing.founder_name || '',
       JSON.stringify(scraped.emails),
       mergedLead.primary_email,
       JSON.stringify(scraped.phones || []),
@@ -475,7 +490,8 @@ app.post('/api/leads/:id/regenerate', async (req, res) => {
 
     db.prepare(`
       UPDATE leads
-      SET fit_score = ?,
+      SET founder_name = ?,
+          fit_score = ?,
           fit_reason = ?,
           usp_summary = ?,
           pitch_angle = ?,
@@ -489,6 +505,7 @@ app.post('/api/leads/:id/regenerate', async (req, res) => {
           updated_at = datetime('now')
       WHERE id = ?
     `).run(
+      pitch.founder_name || existing.founder_name || '',
       pitch.fit_score || 0,
       pitch.fit_reason || '',
       pitch.usp_summary,

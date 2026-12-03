@@ -38,19 +38,26 @@ OUR STUDIO PROFILE (FROM WWW.KIKSSTUDIOS.COM):
 ${studioProfile}
 
 TARGET LEAD DATA:
-- Brand Name: ${lead.name}
+- Brand / Company Name: ${lead.name}
+- Detected Owner / Founder Name: ${lead.founder_name || 'Not detected yet — check scraped copy or personal email carefully!'}
+- Contact Email: ${lead.primary_email || 'None'}
 - Website: ${lead.website}
 - Niche / City: ${lead.niche || 'D2C / Brand'} / ${lead.city || 'India'}
 - Detected Stage: ${lead.stage || 'Live Brand'}
 - Real Live Site Audit Findings:
 ${(lead.audit_signals || []).map((s) => `  * ${s}`).join('\n') || '  * None flagged'}
 - Scraped Website Copy:
-${(lead.raw_excerpt || '').slice(0, 3400)}
+${(lead.raw_excerpt || '').slice(0, 3600)}
 
 IDEAL CLIENT PROFILE (ICP) TO QUALIFY:
 - HIGH FIT (score 70-100): Early-stage or growing brands, new D2C labels, startups, boutiques, cafes, studios, event organizers, or founders who are just starting out, have a basic/template/unfinished/pre-launch website, need photo/video shoots & monthly reels, need branding/packaging, or have weak SEO/GEO.
 - MEDIUM FIT (score 50-69): Established small/mid-size brand that still has clear opportunities for a custom website upgrade, ongoing monthly reels/media shoots, brand refresh, or SEO/GEO.
 - LOW FIT / DISQUALIFY (score 0-49): News sites, magazines, blogs, D2C directories/listicles, competing web/marketing/design agencies, marketplaces, or massive enterprises that clearly don't hire boutique studios.
+
+STRICT GREETING & PERSONALIZATION HIERARCHY (CRITICAL — FOLLOW IN EXACT ORDER FOR ALL 4 MESSAGES: EMAIL, EMAIL FOLLOW-UP, WHATSAPP DM, AND WHATSAPP FOLLOW-UP):
+1. PRIORITY 1 — OWNER / FOUNDER FIRST NAME ONLY: Check "Detected Owner / Founder Name", the scraped About/Story copy, and the Contact Email (e.g. ananya@brand.com -> Ananya). If you know the owner or founder's first name, address them ONLY by their first name (e.g. "Hey Ananya," or "Hi Rohan,"). NEVER say "Hello team" or "Hey team" when you know their name.
+2. PRIORITY 2 — COMPANY / BRAND NAME ONLY (NO "team"): If and ONLY if no owner/founder name is found anywhere, address them directly by their clean company/brand name WITHOUT adding the word "team" (e.g. "Hey UniqYou," or "Hi Buna Studio,").
+3. PRIORITY 3 — LAST RESORT ONLY: Use "Hey team," ONLY in the rarest case where neither an owner name nor a real brand/company name is usable (for example if the brand name is just a generic phrase like "Home" or "Shop").
 
 STRICT ANTI-AI & HUMAN-VOICE RULES (CRITICAL):
 - NEVER use em-dashes ("—") or en-dashes ("–") anywhere in WhatsApp texts, and avoid them in emails too. Use normal commas and periods like real people type.
@@ -64,11 +71,13 @@ STRICT ANTI-AI & HUMAN-VOICE RULES (CRITICAL):
 - CAPITALIZATION: Keep clean, normal sentence capitalization (never sloppy all-lowercase, never robotic Title Case inside sentences).
 
 OUTPUT INSTRUCTIONS:
-1. "fit_score" (0-100 integer) and 1-sentence "fit_reason".
-2. "usp_summary" (1-2 crisp sentences on what the brand makes/sells).
-3. "pitch_angle" (1 sentence on the strongest Kiks Studios service fit for them).
-4. "subject": Natural 3-6 word subject line that looks like a real person emailed them (e.g. "Quick question about ${lead.name}", "${lead.name} website + shoots", "Note on ${lead.name}"). No hype, no colon formulas.
-5. "body" (Cold Email):
+1. "founder_name": The owner/founder's first name ONLY if clearly found in the detected field, scraped text, or personal email (e.g. "Ananya"); otherwise empty string "".
+2. "fit_score" (0-100 integer) and 1-sentence "fit_reason".
+3. "usp_summary" (1-2 crisp sentences on what the brand makes/sells).
+4. "pitch_angle" (1 sentence on the strongest Kiks Studios service fit for them).
+5. "subject": Natural 3-6 word subject line that looks like a real person emailed them (e.g. "Quick question about ${lead.name}", "${lead.name} website + shoots", "Note on ${lead.name}"). No hype, no colon formulas.
+6. "body" (Cold Email):
+   - Start with the EXACT Priority 1/2/3 greeting ("Hey [OwnerFirstName]," -> else "Hey [CompanyName]," -> last resort "Hey team,").
    - ${toneRule}
    - Short paragraphs (1-2 sentences each). No robotic bullet-point essays — if listing 2-3 services, weave them cleanly or use brief plain lines.
    - Sign off cleanly as:
@@ -76,20 +85,23 @@ OUTPUT INSTRUCTIONS:
      ${senderName}
      Kiks Studios
      www.kiksstudios.com
-6. "followup_body" (3-Day Email Follow-Up, 30-45 words):
-   - Sound like a normal person replying in the same thread 3 days later. Short, polite, zero sales pitch. Example vibe: "Hey, just bumping this in case it got buried this week. Happy to share a couple of quick notes on your site or upcoming shoots if it's useful. Otherwise totally fine, wishing you guys a great launch."
-7. "whatsapp_message" (30-50 words MAX — MUST READ LIKE A REAL WHATSAPP TEXT, NOT A COLD PITCH):
+7. "followup_body" (3-Day Email Follow-Up, 30-45 words):
+   - Start with the SAME Priority 1/2/3 greeting ("Hey [OwnerFirstName]," -> else "Hey [CompanyName],").
+   - Sound like a normal person replying in the same thread 3 days later. Short, polite, zero sales pitch.
+8. "whatsapp_message" (30-50 words MAX — MUST READ LIKE A REAL WHATSAPP TEXT, NOT A COLD PITCH):
    - Imagine Bhumith typing this on his phone in 15 seconds.
-   - Start simply with "Hey," or "Hi ${lead.name} team," (no cheesy excitement).
+   - Start with the EXACT Priority 1/2/3 greeting ("Hey [OwnerFirstName]," -> else "Hey [CompanyName],"). NEVER say "Hey team," or "Hi [Brand] team," when you have the owner name or company name!
    - Mention ONE specific, genuine thing you saw on their site.
-   - Introduce yourself simply in one short line ("I'm Bhumith from Kiks Studios, www.kiksstudios.com —" -> wait, NO em-dash! Use a comma/period: "I'm Bhumith from Kiks Studios (www.kiksstudios.com). We do shoots, branding, and custom websites for growing brands.").
+   - Introduce yourself simply in one short line ("I'm Bhumith from Kiks Studios (www.kiksstudios.com). We do shoots, branding, and custom websites for growing brands.").
    - End with a simple, natural human question like "Are you guys already sorted on your website and shoots, or still looking for help with that?" or "Are you planning any shoots or site updates for the next drop?"
    - NO bullet points, NO em-dashes, NO "We help D2C brands...", NO "Would you be open to...".
-8. "whatsapp_followup" (18-30 words MAX — 3-day follow-up text):
-   - Super natural, human 1-2 line nudge. Example vibe: "Hey, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website."
+9. "whatsapp_followup" (18-30 words MAX — 3-day follow-up text):
+   - Start with the SAME Priority 1/2/3 greeting ("Hey [OwnerFirstName]," -> else "Hey [CompanyName],").
+   - Super natural, human 1-2 line nudge.
 
 Return ONLY valid JSON with exact keys:
 {
+  "founder_name": "",
   "fit_score": 82,
   "fit_reason": "...",
   "usp_summary": "...",
@@ -157,29 +169,54 @@ Return ONLY valid JSON with exact keys:
     return out;
   };
 
+  const detectedFounder = String(parsed.founder_name || lead.founder_name || '')
+    .trim()
+    .split(/\s+/)[0]
+    ?.replace(/[^a-zA-Z]/g, '') || '';
+  const cleanFounder =
+    detectedFounder.length >= 3 && !/^(team|founder|owner|admin|hello|none|unknown|null)$/i.test(detectedFounder)
+      ? detectedFounder.charAt(0).toUpperCase() + detectedFounder.slice(1).toLowerCase()
+      : '';
+
+  const cleanBrand =
+    lead.name &&
+    !/^(home|welcome|shop|store|official|sustainable fashion brand)$/i.test(lead.name.trim())
+      ? lead.name.trim()
+      : '';
+  const preferredGreetingName = cleanFounder || cleanBrand || '';
+
+  const enforceGreeting = (text) => {
+    if (!preferredGreetingName) return text;
+    return String(text || '')
+      .replace(/^(Hey|Hi|Hello)\s+team\b/i, `$1 ${preferredGreetingName}`)
+      .replace(/^(Hey|Hi|Hello)\s+[^,\n!]{1,40}\s+team\b/i, `$1 ${preferredGreetingName}`);
+  };
+
   const rawScore = Number(parsed.fit_score);
   const fitScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 70;
+  const fallbackWaFu = preferredGreetingName
+    ? `Hey ${preferredGreetingName}, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`
+    : `Hey team, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`;
 
   return {
+    founder_name: cleanFounder,
     fit_score: fitScore,
     fit_reason: fixCaps(parsed.fit_reason || 'Evaluated by Gemini ICP filter.'),
     usp_summary: fixCaps(parsed.usp_summary),
     pitch_angle: fixCaps(parsed.pitch_angle),
     subject: fixCaps(parsed.subject, true),
-    body: fixCaps(parsed.body, true),
-    followup_body: fixCaps(parsed.followup_body, true),
-    whatsapp_message: fixCaps(parsed.whatsapp_message, true),
-    whatsapp_followup: fixCaps(
-      parsed.whatsapp_followup ||
-        `Hey, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`,
-      true
-    ),
+    body: enforceGreeting(fixCaps(parsed.body, true)),
+    followup_body: enforceGreeting(fixCaps(parsed.followup_body, true)),
+    whatsapp_message: enforceGreeting(fixCaps(parsed.whatsapp_message, true)),
+    whatsapp_followup: enforceGreeting(fixCaps(parsed.whatsapp_followup || fallbackWaFu, true)),
     used_ai: true,
   };
 }
 
 function buildFallbackPitch({ lead, senderName, tone }) {
   const brand = lead.name || lead.domain;
+  const founder = String(lead.founder_name || '').trim().split(/\s+/)[0] || '';
+  const greetTarget = founder || (brand && brand.length <= 36 ? brand : 'team');
   const signals = lead.audit_signals || [];
   const firstAudit = signals[0] || '';
   const score = Math.min(95, 50 + signals.length * 14);
@@ -195,6 +232,7 @@ function buildFallbackPitch({ lead, senderName, tone }) {
         : 'branding, custom websites, and photo/video shoots';
 
   return {
+    founder_name: founder,
     fit_score: score,
     fit_reason:
       signals.length > 0
@@ -205,10 +243,10 @@ function buildFallbackPitch({ lead, senderName, tone }) {
       ? `Lead with real site audit observation (${firstAudit}) + Kiks Studios' one-team execution (${angleLine}).`
       : `Pitch Kiks Studios' unified studio execution (${angleLine}) without agency handoffs.`,
     subject: `Quick question about ${brand}`,
-    body: `Hi ${brand} team,\n\nSpent a few minutes on ${lead.domain} earlier and really liked what you are putting together. ${auditHook}\n\nI'm ${senderName} from Kiks Studios (www.kiksstudios.com). We are a small studio handling branding, custom websites (Figma + Next.js/Framer with SEO & GEO built in), and monthly photo/video shoots under one team, so you don't have to chase different vendors. You can start with just one piece, pay in stages, and keep all the files and code.\n\nAre you guys already sorted on your website and upcoming shoots, or worth a quick 10-minute chat this week?\n\nBest,\n${senderName}\nKiks Studios\nwww.kiksstudios.com`,
-    followup_body: `Hi ${brand} team,\n\nJust bumping this in case it got buried this week. Happy to share a couple of quick notes on ${lead.domain} or your upcoming content if that is useful. Otherwise totally fine, wishing you guys a great month.\n\nBest,\n${senderName}`,
-    whatsapp_message: `Hey, checked out ${lead.domain} earlier and really liked what you are building with ${brand}. I'm ${senderName} from Kiks Studios (www.kiksstudios.com). We do shoots, branding, and custom websites for growing brands. Are you guys already sorted on your site and content, or still looking for help with that?`,
-    whatsapp_followup: `Hey, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`,
+    body: `Hi ${greetTarget},\n\nSpent a few minutes on ${lead.domain} earlier and really liked what you are putting together. ${auditHook}\n\nI'm ${senderName} from Kiks Studios (www.kiksstudios.com). We are a small studio handling branding, custom websites (Figma + Next.js/Framer with SEO & GEO built in), and monthly photo/video shoots under one team, so you don't have to chase different vendors. You can start with just one piece, pay in stages, and keep all the files and code.\n\nAre you guys already sorted on your website and upcoming shoots, or worth a quick 10-minute chat this week?\n\nBest,\n${senderName}\nKiks Studios\nwww.kiksstudios.com`,
+    followup_body: `Hi ${greetTarget},\n\nJust bumping this in case it got buried this week. Happy to share a couple of quick notes on ${lead.domain} or your upcoming content if that is useful. Otherwise totally fine, wishing you guys a great month.\n\nBest,\n${senderName}`,
+    whatsapp_message: `Hey ${greetTarget}, checked out ${lead.domain} earlier and really liked what you are building with ${brand}. I'm ${senderName} from Kiks Studios (www.kiksstudios.com). We do shoots, branding, and custom websites for growing brands. Are you guys already sorted on your site and content, or still looking for help with that?`,
+    whatsapp_followup: `Hey ${greetTarget}, just checking in on my text from a few days ago in case you missed it. Let me know if you ever need a hand with shoots or the website.`,
     used_ai: false,
   };
 }
