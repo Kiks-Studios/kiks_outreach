@@ -59,6 +59,15 @@ const BLOCKED_DOMAINS = [
   'play.google.com',
   'whatsapp.com',
   'linktr.ee',
+  'yelp.com',
+  'bbb.org',
+  'etsy.com',
+  'walmart.com',
+  'target.com',
+  'yellowpages.com',
+  'trustpilot.com',
+  'glassdoor.com',
+  'indeed.com',
 ];
 
 const LISTICLE_TITLE_RE = /\b(top\s+\d+|best\s+\d+|list\s+of|directory|brands\s+in\s+india|how\s+to\s+start|services\s+in\s+bangalore|agency|agencies|manufacturers)\b/i;
@@ -95,9 +104,52 @@ function cleanTitleToBrand(title, domain) {
  * Early-stage ICP query variations designed to surface emerging brands,
  * new founders, template/basic sites, and local businesses needing web + media + AI.
  */
-export function buildEarlyStageQueries(baseNiche, city = '') {
+const US_REGION_RE =
+  /\b(usa|u\.s\.a|united states|us|new york|nyc|brooklyn|los angeles|san francisco|austin|miami|chicago|seattle|boston|denver|atlanta|dallas|houston|california|texas|florida)\b/i;
+
+export function isUsLocation(city = '') {
+  return US_REGION_RE.test(String(city || ''));
+}
+
+export function buildEarlyStageQueries(baseNiche, city = '', sourceType = 'web') {
   const n = (baseNiche || 'new clothing brand').trim();
   const c = (city || 'Bengaluru').trim();
+
+  if (sourceType === 'no_website') {
+    return [
+      `${n} ${c} linktr.ee`,
+      `${n} ${c} carrd.co`,
+      `${n} ${c} wixsite`,
+      `${n} ${c} dm to order whatsapp`,
+      `${n} ${c} myshopify store`,
+      `new ${n} ${c} boutique instagram`,
+    ];
+  }
+
+  if (sourceType === 'us_launches') {
+    const usCity = isUsLocation(c) ? c : 'USA';
+    return [
+      `product hunt launch ${n} startup`,
+      `${n} vercel.app startup launch`,
+      `indie ${n} waitlist launch ${usCity}`,
+      `new ${n} beta startup founder ${usCity}`,
+      `seed stage ${n} startup ${usCity}`,
+      `${n} framer.website startup`,
+    ];
+  }
+
+  if (isUsLocation(c)) {
+    return [
+      `independent ${n} ${c} shop`,
+      `emerging ${n} ${c} store`,
+      `new ${n} startup ${c} founder`,
+      `boutique ${n} ${c} online store`,
+      `small business ${n} ${c} about us`,
+      `dtc ${n} ${c} brand`,
+      `indie ${n} ${c} launch`,
+      `modern ${n} studio ${c}`,
+    ];
+  }
   return [
     `homegrown ${n} ${c} shop`,
     `independent ${n} label ${c} store`,
@@ -112,7 +164,7 @@ export function buildEarlyStageQueries(baseNiche, city = '') {
 
 /**
  * Discover potential early-stage leads via Serper (if configured) or DuckDuckGo HTML fallback.
- * Supports queryIndex rotation so continuous Autopilot finds fresh leads every round.
+ * Supports sourceType: 'web' | 'no_website' (Linktree/Carrd/Wix/IG) | 'us_launches' (Product Hunt/MVPs).
  */
 export async function discoverLeads({
   query,
@@ -120,13 +172,15 @@ export async function discoverLeads({
   limit = 8,
   serperApiKey = '',
   queryIndex = 0,
+  sourceType = 'web',
 }) {
-  const variations = buildEarlyStageQueries(query, city);
+  const variations = buildEarlyStageQueries(query, city, sourceType);
   const pickedQuery = variations[queryIndex % variations.length];
+  const gl = sourceType === 'us_launches' || isUsLocation(city) ? 'us' : 'in';
   let rawResults = [];
 
   if (serperApiKey) {
-    rawResults = await searchViaSerper(pickedQuery, serperApiKey, Math.min(limit * 3, 25));
+    rawResults = await searchViaSerper(pickedQuery, serperApiKey, Math.min(limit * 3, 25), gl);
   } else {
     rawResults = await searchViaDuckDuckGo(pickedQuery, Math.min(limit * 4, 30));
     if (rawResults.length === 0) {
@@ -141,14 +195,20 @@ export async function discoverLeads({
   for (const item of rawResults) {
     if (LISTICLE_TITLE_RE.test(item.title || '')) continue;
     const norm = normalizeWebsite(item.url);
-    if (!norm || isBlocked(norm.domain) || seen.has(norm.domain)) continue;
-    seen.add(norm.domain);
+    if (!norm) continue;
+    const allowBioSite =
+      sourceType === 'no_website' &&
+      (norm.domain === 'linktr.ee' || norm.domain.endsWith('.carrd.co') || norm.domain.endsWith('.wixsite.com'));
+    const uniqueKey = allowBioSite ? item.url.split('?')[0].toLowerCase() : norm.domain;
+    if ((!allowBioSite && isBlocked(norm.domain)) || seen.has(uniqueKey)) continue;
+    seen.add(uniqueKey);
     leads.push({
       name: cleanTitleToBrand(item.title, norm.domain),
-      website: norm.website,
+      website: allowBioSite ? item.url.split('?')[0] : norm.website,
       domain: norm.domain,
       snippet: item.snippet || '',
       searchQuery: pickedQuery,
+      sourceType,
     });
     if (leads.length >= limit) break;
   }
@@ -156,14 +216,14 @@ export async function discoverLeads({
   return leads;
 }
 
-async function searchViaSerper(q, apiKey, num) {
+async function searchViaSerper(q, apiKey, num, gl = 'in') {
   const res = await fetch('https://google.serper.dev/search', {
     method: 'POST',
     headers: {
       'X-API-KEY': apiKey,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ q, num, gl: 'in' }),
+    body: JSON.stringify({ q, num, gl }),
     signal: AbortSignal.timeout(12000),
   });
   if (!res.ok) {

@@ -31,7 +31,15 @@ export async function generatePitchWithGemini({
 
   const toneRule = TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.short;
 
-  const prompt = `You are writing on behalf of ${senderName}, Co-Founder of Kiks Studios (www.kiksstudios.com) in Bengaluru.
+  const isUsClient = /\b(usa|u\.s\.a|united states|us|new york|nyc|brooklyn|los angeles|san francisco|austin|miami|chicago|seattle|boston|denver|california|texas)\b/i.test(
+    `${lead.city || ''} ${(lead.raw_excerpt || '').slice(0, 800)}`
+  );
+
+  const locationPitchRule = isUsClient
+    ? `- US / INTERNATIONAL CLIENT RULE: This brand is in the United States. Do NOT pitch in-person on-site Bengaluru shoots! Focus on Kiks Studios' remote-ready services for US brands: custom Figma + Next.js/Framer websites & web apps, 2-week Brand Identity & Packaging sprints, built-in Google SEO & AI Search (GEO for ChatGPT/Perplexity), and remote short-form video editing / motion graphics / AI workflow automation.`
+    : `- INDIA / BENGALURU CLIENT RULE: Focus on Kiks Studios' core services: custom Figma + Next.js/Framer websites, on-site photo/video shoots & monthly reels (8-12/month), 2-week Brand Identity & Packaging sprints, and built-in SEO & GEO.`;
+
+  const prompt = `You are writing on behalf of ${senderName}, Co-Founder of Kiks Studios (www.kiksstudios.com).
 Your #1 priority is making every message sound 100% HUMAN-WRITTEN — like a real, grounded 20-something studio founder messaging another founder directly. It must NOT read like a cold-outreach template or AI-generated sales pitch.
 
 OUR STUDIO PROFILE (FROM WWW.KIKSSTUDIOS.COM):
@@ -42,12 +50,15 @@ TARGET LEAD DATA:
 - Detected Owner / Founder Name: ${lead.founder_name || 'Not detected yet — check scraped copy or personal email carefully!'}
 - Contact Email: ${lead.primary_email || 'None'}
 - Website: ${lead.website}
-- Niche / City: ${lead.niche || 'D2C / Brand'} / ${lead.city || 'India'}
+- Niche / City: ${lead.niche || 'D2C / Brand'} / ${lead.city || 'Global'}
 - Detected Stage: ${lead.stage || 'Live Brand'}
 - Real Live Site Audit Findings:
 ${(lead.audit_signals || []).map((s) => `  * ${s}`).join('\n') || '  * None flagged'}
 - Scraped Website Copy:
 ${(lead.raw_excerpt || '').slice(0, 3600)}
+
+LOCATION-SPECIFIC SERVICE FOCUS:
+${locationPitchRule}
 
 IDEAL CLIENT PROFILE (ICP) TO QUALIFY:
 - HIGH FIT (score 70-100): Early-stage or growing brands, new D2C labels, startups, boutiques, cafes, studios, event organizers, or founders who are just starting out, have a basic/template/unfinished/pre-launch website, need photo/video shoots & monthly reels, need branding/packaging, or have weak SEO/GEO.

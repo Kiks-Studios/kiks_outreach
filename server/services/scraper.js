@@ -116,20 +116,30 @@ function extractEmails(text, siteDomain = '') {
   return cleaned;
 }
 
-/** Extract & normalize WhatsApp-ready phone numbers (prefers wa.me, tel:, and +91 mobile numbers) */
-function extractPhones(rawHtml, visibleText) {
+/** Extract & normalize WhatsApp-ready phone numbers (supports both Indian +91 and US +1 numbers) */
+function extractPhones(rawHtml, visibleText, isUsHint = false) {
   const seen = new Set();
   const ordered = [];
 
-  const addDigits = (raw, isWa = false) => {
+  const addDigits = (raw, isWa = false, forceUs = false) => {
     let digits = String(raw || '').replace(/\D+/g, '');
-    if (digits.startsWith('0') && digits.length === 11) {
+    if (digits.startsWith('0') && digits.length === 11 && !forceUs) {
       digits = `91${digits.slice(1)}`;
-    } else if (digits.length === 10 && /^[6-9]/.test(digits)) {
-      digits = `91${digits}`;
+    } else if (digits.length === 10) {
+      if (forceUs || (isUsHint && !/^[6-9]/.test(digits))) {
+        digits = `1${digits}`;
+      } else if (isUsHint && forceUs) {
+        digits = `1${digits}`;
+      } else if (isUsHint) {
+        digits = `1${digits}`;
+      } else if (/^[6-9]/.test(digits)) {
+        digits = `91${digits}`;
+      }
     }
-    // Valid international mobile length: 11-14 digits; reject bogus repeating/year patterns
-    if (digits.length < 10 || digits.length > 14) return;
+    // Reject US toll-free numbers (800, 888, 877, 866, 855, 844, 833) — never on WhatsApp
+    if (/^1(800|888|877|866|855|844|833)\d{7}$/.test(digits)) return;
+    // Valid international mobile length: 11-14 digits; reject bogus repeating patterns
+    if (digits.length < 11 || digits.length > 14) return;
     if (/^(\d)\1{7,}$/.test(digits)) return;
     if (seen.has(digits)) return;
     seen.add(digits);
@@ -146,13 +156,23 @@ function extractPhones(rawHtml, visibleText) {
   // 2. tel: links
   const telRe = /href=["']tel:([^"']+)["']/gi;
   while ((m = telRe.exec(rawHtml)) !== null) {
-    addDigits(m[1], false);
+    const rawTel = m[1];
+    addDigits(rawTel, false, /^\s*\+?1[\s.\-(]/.test(rawTel) || isUsHint);
   }
 
-  // 3. Visible Indian mobile numbers (+91 XXXXX XXXXX or +91-XXXXXXXXXX)
-  const visibleRe = /(?:\+91[\s.-]?|91[\s.-])[6-9]\d{4}[\s.-]?\d{5}\b/g;
-  while ((m = visibleRe.exec(visibleText)) !== null) {
-    addDigits(m[0], false);
+  // 3. Visible Indian mobile numbers (+91 XXXXX XXXXX)
+  const visibleInRe = /(?:\+91[\s.-]?|91[\s.-])[6-9]\d{4}[\s.-]?\d{5}\b/g;
+  while ((m = visibleInRe.exec(visibleText)) !== null) {
+    addDigits(m[0], false, false);
+  }
+
+  // 4. Visible US numbers (+1 (415) 555-0192, +1-212-555-0148, or (310) 555-0183 on US sites)
+  const visibleUsRe = /(?:\+1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]([2-9]\d{2})[\s.-](\d{4})\b/g;
+  while ((m = visibleUsRe.exec(visibleText)) !== null) {
+    const hasExplicitPlus1 = m[0].trim().startsWith('+1');
+    if (hasExplicitPlus1 || isUsHint) {
+      addDigits(`1${m[1]}${m[2]}${m[3]}`, false, true);
+    }
   }
 
   ordered.sort((a, b) => (a.isWa === b.isWa ? 0 : a.isWa ? -1 : 1));
@@ -417,8 +437,13 @@ export async function analyzeWebsite(websiteUrl) {
   }
 
   const allRawHtml = rawEmailSources.join('\n');
+  const fullVisible = `${bodyText}\n${subText}`;
+  const isUsHint =
+    !siteDomain.endsWith('.in') &&
+    (/\b(united states|new york|los angeles|san francisco|brooklyn|austin|chicago|miami|california|texas|usd)\b/i.test(fullVisible) ||
+      /\$\d/.test(bodyText));
   let emails = extractEmails(allRawHtml, siteDomain);
-  const phones = extractPhones(allRawHtml, `${bodyText}\n${subText}`);
+  const phones = extractPhones(allRawHtml, fullVisible, isUsHint);
 
   // If website hid emails behind JS/forms, search publicly indexed "@domain.com" addresses
   if (emails.length === 0) {

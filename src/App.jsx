@@ -17,15 +17,56 @@ import {
   Square,
   QrCode,
   Unlink,
+  Briefcase,
+  FileText,
+  Bell,
+  Shield,
+  LogOut,
+  Users,
+  UserPlus,
+  Home as HomeIcon,
+  ArrowRight,
 } from 'lucide-react';
 
+function isNativeMobile() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      (window.Capacitor?.isNativePlatform?.() || window.location.protocol === 'capacitor:')
+  );
+}
+
+function getStoredApiBase() {
+  return (localStorage.getItem('kiks_api_base') || '').trim().replace(/\/+$/, '');
+}
+
+function getStoredPin() {
+  return (localStorage.getItem('kiks_access_pin') || '').trim();
+}
+
+function getStoredAuthToken() {
+  return (localStorage.getItem('kiks_auth_token') || '').trim();
+}
+
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  const base = getStoredApiBase();
+  const pin = getStoredPin();
+  const token = getStoredAuthToken();
+  const url = path.startsWith('http') ? path : `${base}${path}`;
+  const res = await fetch(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(pin ? { 'X-Access-Pin': pin } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
     ...options,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -33,8 +74,67 @@ function countWords(text) {
   return (text || '').trim().split(/\s+/).filter(Boolean).length;
 }
 
+/** Extract clean first name from logged-in user's email (fallback to full name or username) */
+function getGreetingName(user) {
+  if (!user) return '';
+  const email = String(user.email || '').trim().toLowerCase();
+  const generic = new Set(['admin', 'info', 'contact', 'hello', 'team', 'support', 'sales', 'mail']);
+  if (email.includes('@')) {
+    const local = email.split('@')[0].split(/[._\-+]/)[0].replace(/[^a-z]/g, '');
+    if (local.length >= 2 && !generic.has(local)) {
+      return local.charAt(0).toUpperCase() + local.slice(1);
+    }
+  }
+  const full = String(user.name || user.username || '').trim();
+  const parts = full.split(/\s+/).filter(Boolean);
+  // If formatted like "D Bhumith", use "Bhumith"; otherwise first word
+  const pick = parts.length > 1 && parts[0].length <= 2 ? parts[1] : parts[0] || '';
+  return pick ? pick.charAt(0).toUpperCase() + pick.slice(1) : '';
+}
+
+function getTimeGreeting() {
+  const hr = new Date().getHours();
+  if (hr < 12) return 'Good morning';
+  if (hr < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
 export default function App() {
-  const [tab, setTab] = useState('autopilot');
+  const [tab, setTab] = useState('home');
+  const [serverUrl, setServerUrl] = useState(() => getStoredApiBase());
+  const [accessPin, setAccessPin] = useState(() => getStoredPin());
+  const [needsConnect, setNeedsConnect] = useState(() => isNativeMobile() && !getStoredApiBase());
+  const [connectError, setConnectError] = useState('');
+
+  // Multi-user Auth + Admin state
+  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'admin' | 'register'
+  const [authLogin, setAuthLogin] = useState('bhumith');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [showServerConfigInLogin, setShowServerConfigInLogin] = useState(false);
+
+  const [adminData, setAdminData] = useState({
+    users: [],
+    activities: [],
+    summary: { totalUsers: 0, activeToday: 0, totalActionsToday: 0, totalActionsAll: 0 },
+  });
+  const [adminFilterUser, setAdminFilterUser] = useState('all');
+  const [newUserForm, setNewUserForm] = useState({
+    username: '',
+    name: '',
+    email: '',
+    password: '',
+    role: 'member',
+  });
+
+  // Home Command Center quick audit & filter state
+  const [quickAuditUrl, setQuickAuditUrl] = useState('');
+  const [homeLeadFilter, setHomeLeadFilter] = useState('all'); // 'all' | 'fit80' | 'email' | 'wa'
+
   const [leads, setLeads] = useState([]);
   const [stats, setStats] = useState({
     total: 0,
@@ -124,8 +224,18 @@ export default function App() {
   // Discover form state
   const [query, setQuery] = useState('D2C clothing brands');
   const [city, setCity] = useState('Bengaluru');
+  const [sourceType, setSourceType] = useState('web'); // 'web' | 'no_website' | 'us_launches'
   const [limit, setLimit] = useState(6);
   const [bulkUrls, setBulkUrls] = useState('https://www.uniq-you.com');
+
+  // CRM Pipeline & Hot Replies state
+  const [crmFilter, setCrmFilter] = useState('active'); // 'active' | 'replied' | 'call_booked' | 'proposal_sent' | 'won' | 'all'
+  const [crmStage, setCrmStage] = useState('cold');
+  const [crmDealValue, setCrmDealValue] = useState(0);
+  const [crmCurrency, setCrmCurrency] = useState('INR');
+  const [crmCallAt, setCrmCallAt] = useState('');
+  const [crmCallNotes, setCrmCallNotes] = useState('');
+  const [crmSuggestedReply, setCrmSuggestedReply] = useState('');
 
   // Inline editor state for selected lead
   const [editEmail, setEditEmail] = useState('');
@@ -141,7 +251,23 @@ export default function App() {
     setBanner({ type, text });
   }, []);
 
+  const loadAdmin = useCallback(
+    async (filterUsername = adminFilterUser) => {
+      if (currentUser?.role !== 'admin') return;
+      try {
+        const res = await api(
+          `/api/admin/overview?username=${encodeURIComponent(filterUsername || 'all')}`
+        );
+        setAdminData(res);
+      } catch (err) {
+        flash('err', err.message);
+      }
+    },
+    [adminFilterUser, currentUser?.role, flash]
+  );
+
   const loadAll = useCallback(async () => {
+    if (needsConnect || !currentUser) return;
     try {
       const [leadRes, logRes, setRes, autoRes] = await Promise.all([
         api('/api/leads'),
@@ -158,16 +284,308 @@ export default function App() {
         setSelectedId(leadRes.leads[0].id);
       }
     } catch (err) {
+      if (err.status === 401) {
+        localStorage.removeItem('kiks_auth_token');
+        setCurrentUser(null);
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
       flash('err', err.message);
     }
-  }, [flash, selectedId]);
+  }, [currentUser, flash, needsConnect, selectedId]);
+
+  // Verify existing session token on app boot
+  useEffect(() => {
+    if (needsConnect) return;
+    let alive = true;
+    (async () => {
+      try {
+        const status = await api('/api/auth/status');
+        if (!alive) return;
+        if (status.authenticated && status.user) {
+          setCurrentUser(status.user);
+        } else {
+          setCurrentUser(null);
+        }
+      } catch {
+        if (alive) setCurrentUser(null);
+      } finally {
+        if (alive) setAuthChecked(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [needsConnect]);
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setBusy('auth');
+    try {
+      const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
+      const cleanPin = accessPin.trim();
+      localStorage.setItem('kiks_api_base', cleanUrl);
+      localStorage.setItem('kiks_access_pin', cleanPin);
+
+      const res =
+        authMode === 'register'
+          ? await api('/api/auth/register', {
+              method: 'POST',
+              body: JSON.stringify({
+                username: authLogin,
+                name: authName || authLogin,
+                email: authEmail,
+                password: authPassword,
+              }),
+            })
+          : await api('/api/auth/login', {
+              method: 'POST',
+              body: JSON.stringify({
+                login: authLogin,
+                password: authPassword,
+                adminLogin: authMode === 'admin',
+              }),
+            });
+
+      localStorage.setItem('kiks_auth_token', res.token);
+      setCurrentUser(res.user);
+      setAuthPassword('');
+      setAuthChecked(true);
+      setNeedsConnect(false);
+      if (authMode === 'admin' && res.user?.role === 'admin') {
+        setTab('admin');
+      }
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    localStorage.removeItem('kiks_auth_token');
+    setCurrentUser(null);
+    setSettings(null);
+    setTab('autopilot');
+  };
+
+  const handleSelectLeadType = async (idx) => {
+    setBusy('rotate');
+    try {
+      const st = await api('/api/autopilot/rotation/select', {
+        method: 'POST',
+        body: JSON.stringify({ index: Number(idx) }),
+      });
+      setAutopilot(st);
+      if (st.rotation?.current) {
+        setLastSyncedRotIdx(st.rotation.currentIndex);
+        setQuery(st.rotation.current.niche);
+        setCity(st.rotation.current.city);
+        setAutoForm((prev) => ({
+          ...prev,
+          niche: st.rotation.current.niche,
+          city: st.rotation.current.city,
+        }));
+        flash(
+          'ok',
+          `Active lead target set to "${st.rotation.current.niche}" (${st.rotation.current.city}).`
+        );
+      }
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleQuickAuditUrl = async (e) => {
+    e.preventDefault();
+    if (!quickAuditUrl.trim()) return;
+    setBusy('quick-audit');
+    setBanner(null);
+    try {
+      const res = await api('/api/leads/import', {
+        method: 'POST',
+        body: JSON.stringify({ urls: quickAuditUrl.trim(), niche: query, city }),
+      });
+      if (res.leads?.length) {
+        const target = res.leads[0];
+        await api(`/api/leads/${target.id}/analyze`, {
+          method: 'POST',
+          body: JSON.stringify({ tone: 'short' }),
+        });
+        await loadAll();
+        setQuickAuditUrl('');
+        setSelectedId(target.id);
+        setTab('queue');
+        flash('ok', `Live site audit & pitches drafted for ${target.domain}!`);
+      } else {
+        flash('err', 'Enter a valid website URL (e.g. houseofmasaba.com).');
+      }
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleClearAllLogs = async () => {
+    if (!window.confirm('Clear all entries from Sent Log? This cannot be undone.')) return;
+    setBusy('clear-logs');
+    try {
+      await api('/api/logs', { method: 'DELETE' });
+      await loadAll();
+      flash('ok', 'All sent logs cleared.');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleClearAllLeads = async () => {
+    if (!window.confirm('Clear all leads from Review Queue? This cannot be undone.')) return;
+    setBusy('clear-leads');
+    try {
+      await api('/api/leads', { method: 'DELETE' });
+      setSelectedId(null);
+      await loadAll();
+      flash('ok', 'Review Queue cleared.');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleMarkPotentialClient = async (leadId) => {
+    setBusy(`potential-${leadId}`);
+    try {
+      await api(`/api/leads/${leadId}/mark-potential`, {
+        method: 'POST',
+        body: JSON.stringify({ intent: 'hot' }),
+      });
+      await loadAll();
+      setTab('crm');
+      setSelectedId(leadId);
+      flash('ok', 'Added to Potential Clients!');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleAdminCreateUser = async (e) => {
+    e.preventDefault();
+    setBusy('admin-create');
+    try {
+      await api('/api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify(newUserForm),
+      });
+      setNewUserForm({ username: '', name: '', email: '', password: '', role: 'member' });
+      await loadAdmin(adminFilterUser);
+      flash('ok', 'Team user account created.');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleAdminUpdateUser = async (id, patch) => {
+    setBusy(`admin-user-${id}`);
+    try {
+      await api(`/api/admin/users/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      await loadAdmin(adminFilterUser);
+      flash('ok', 'User updated.');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleAdminDeleteUser = async (id, username) => {
+    if (!window.confirm(`Delete user "${username}"?`)) return;
+    setBusy(`admin-del-${id}`);
+    try {
+      await api(`/api/admin/users/${id}`, { method: 'DELETE' });
+      await loadAdmin(adminFilterUser);
+      flash('ok', `Deleted user "${username}".`);
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleAdminClearActivity = async () => {
+    if (!window.confirm('Clear the team activity audit log?')) return;
+    await api('/api/admin/activity', { method: 'DELETE' });
+    await loadAdmin(adminFilterUser);
+    flash('ok', 'Team activity log cleared.');
+  };
+
+  const handleSaveConnection = async (e) => {
+    e?.preventDefault?.();
+    setConnectError('');
+    setBusy('connect');
+    const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
+    const cleanPin = accessPin.trim();
+    localStorage.setItem('kiks_api_base', cleanUrl);
+    localStorage.setItem('kiks_access_pin', cleanPin);
+    try {
+      const auth = await api('/api/auth/status');
+      if (auth.pinRequired && !auth.pinValid) {
+        setConnectError('Incorrect Team Access PIN. Please check and try again.');
+        setNeedsConnect(true);
+        return;
+      }
+      setNeedsConnect(false);
+      flash('ok', `Connected to ${cleanUrl || window.location.origin}`);
+    } catch (err) {
+      setConnectError(`Could not reach server (${err.message}). Verify the Server URL is online.`);
+      setNeedsConnect(true);
+    } finally {
+      setBusy('');
+    }
+  };
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    if (currentUser) loadAll();
+  }, [currentUser, loadAll]);
+
+  // Auto-load Admin overview whenever switching to Admin tab or changing user filter
+  useEffect(() => {
+    if (tab === 'admin' && currentUser?.role === 'admin') {
+      loadAdmin(adminFilterUser);
+    }
+  }, [tab, currentUser?.role, adminFilterUser, loadAdmin]);
+
+  // Auto-retry loading settings if Settings tab opened during a brief server restart (never stays blank!)
+  useEffect(() => {
+    if (tab === 'settings' && currentUser && !settings) {
+      const t = setTimeout(() => {
+        loadAll();
+      }, 1500);
+      return () => clearTimeout(t);
+    }
+  }, [tab, currentUser, settings, loadAll]);
 
   // Live polling while Autopilot is running or WhatsApp QR is connecting/displayed
   useEffect(() => {
+    if (!currentUser) return;
     const waStat = autopilot.whatsapp?.status;
     const shouldPoll =
       autopilot.running || waStat === 'connecting' || waStat === 'qr' || tab === 'autopilot';
@@ -200,7 +618,103 @@ export default function App() {
     setEditFollowup(selectedLead.followup_body || '');
     setEditWa(selectedLead.whatsapp_message || '');
     setEditWaFollowup(selectedLead.whatsapp_followup || '');
+    setCrmStage(selectedLead.pipeline_stage || 'cold');
+    setCrmDealValue(selectedLead.deal_value || 0);
+    setCrmCurrency(selectedLead.deal_currency || 'INR');
+    setCrmCallAt(selectedLead.call_at || '');
+    setCrmCallNotes(selectedLead.call_notes || '');
+    setCrmSuggestedReply(selectedLead.suggested_reply || '');
   }, [selectedLead?.id, selectedLead?.updated_at]);
+
+  const handleSaveCrm = async () => {
+    if (!selectedLead) return;
+    setBusy('crm-save');
+    try {
+      await api(`/api/leads/${selectedLead.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          pipeline_stage: crmStage,
+          deal_value: Number(crmDealValue) || 0,
+          deal_currency: crmCurrency,
+          call_at: crmCallAt,
+          call_notes: crmCallNotes,
+          suggested_reply: crmSuggestedReply,
+        }),
+      });
+      await loadAll();
+      flash('ok', `CRM deal info saved for ${selectedLead.name}.`);
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleSendCrmReply = async () => {
+    if (!selectedLead) return;
+    setBusy('crm-reply');
+    try {
+      await api(`/api/leads/${selectedLead.id}/reply-whatsapp`, {
+        method: 'POST',
+        body: JSON.stringify({ message: crmSuggestedReply }),
+      });
+      await loadAll();
+      flash('ok', `WhatsApp reply sent to ${selectedLead.name}!`);
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleGenerateTeardown = async (leadId) => {
+    setBusy(`teardown-${leadId}`);
+    try {
+      const res = await api(`/api/leads/${leadId}/teardown`, { method: 'POST' });
+      await loadAll();
+      const fullUrl = `${getStoredApiBase()}${res.url}`;
+      window.open(fullUrl, '_blank', 'noopener,noreferrer');
+      flash('ok', 'Branded 1-page Kiks Studios Teardown generated & opened (click Save as PDF to share).');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleGenerateProposal = async (leadId) => {
+    setBusy(`proposal-${leadId}`);
+    try {
+      const res = await api(`/api/leads/${leadId}/proposal`, {
+        method: 'POST',
+        body: JSON.stringify({
+          call_notes: crmCallNotes,
+          currency: crmCurrency,
+          budget_hint: crmDealValue ? `${crmCurrency === 'USD' ? '$' : '₹'}${crmDealValue}` : '',
+        }),
+      });
+      await loadAll();
+      const fullUrl = `${getStoredApiBase()}${res.url}`;
+      window.open(fullUrl, '_blank', 'noopener,noreferrer');
+      flash('ok', 'Kiks Studios Proposal & Staged-Payment Quote generated & opened!');
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleSendDigestNow = async () => {
+    setBusy('digest');
+    try {
+      const res = await api('/api/digest/send', { method: 'POST' });
+      flash('ok', `Daily digest sent on WhatsApp to ${res.to}!`);
+    } catch (err) {
+      flash('err', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
 
   const handleDiscover = async (e) => {
     e.preventDefault();
@@ -209,7 +723,7 @@ export default function App() {
     try {
       const res = await api('/api/leads/discover', {
         method: 'POST',
-        body: JSON.stringify({ query, city, limit: Number(limit) }),
+        body: JSON.stringify({ query, city, limit: Number(limit), sourceType }),
       });
       await loadAll();
       if (res.leads?.length) {
@@ -548,8 +1062,254 @@ export default function App() {
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  if (needsConnect) {
+    return (
+      <div className="connect-overlay">
+        <form className="connect-card" onSubmit={handleSaveConnection}>
+          <div style={{ marginBottom: 18 }}>
+            <div className="brand-title" style={{ fontSize: '1.2rem' }}>
+              Kiks Outreach
+            </div>
+            <div className="brand-sub" style={{ marginTop: 4 }}>
+              CONNECT TO YOUR 24/7 STUDIO SERVER
+            </div>
+          </div>
+
+          <p className="card-desc">
+            Enter your Kiks Outreach cloud URL (Railway / Render / VPS) or local Wi-Fi server URL. Leave URL blank if opened directly from your server.
+          </p>
+
+          {connectError && (
+            <div className="banner err" style={{ marginBottom: 14 }}>
+              <span>{connectError}</span>
+            </div>
+          )}
+
+          <div className="field">
+            <label>Server URL</label>
+            <input
+              className="input"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="https://kiks-outreach.up.railway.app"
+            />
+          </div>
+
+          <div className="field">
+            <label>Team Access PIN (if enabled on server)</label>
+            <input
+              className="input"
+              type="password"
+              value={accessPin}
+              onChange={(e) => setAccessPin(e.target.value)}
+              placeholder="Leave blank if none"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ width: '100%' }}
+            disabled={busy === 'connect'}
+          >
+            {busy === 'connect' ? 'Connecting...' : 'Connect to Kiks Outreach'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  if (!authChecked) {
+    return (
+      <div className="connect-overlay">
+        <div className="connect-card" style={{ textAlign: 'center', color: 'var(--muted)' }}>
+          Loading Kiks Outreach...
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <div className="connect-overlay">
+        <form className="connect-card" onSubmit={handleAuthSubmit}>
+          <div style={{ marginBottom: 18 }}>
+            <div className="brand-title" style={{ fontSize: '1.2rem' }}>
+              Kiks Outreach
+            </div>
+            <div className="brand-sub" style={{ marginTop: 4 }}>
+              KIKS STUDIOS · TEAM LOGIN
+            </div>
+          </div>
+
+          <div className="chip-row" style={{ marginBottom: 16 }}>
+            <button
+              type="button"
+              className={`chip ${authMode === 'login' ? 'active' : ''}`}
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError('');
+              }}
+            >
+              Member Login
+            </button>
+            <button
+              type="button"
+              className={`chip ${authMode === 'admin' ? 'active' : ''}`}
+              onClick={() => {
+                setAuthMode('admin');
+                setAuthError('');
+              }}
+            >
+              Admin Login
+            </button>
+            <button
+              type="button"
+              className={`chip ${authMode === 'register' ? 'active' : ''}`}
+              onClick={() => {
+                setAuthMode('register');
+                setAuthError('');
+              }}
+            >
+              Create Account
+            </button>
+          </div>
+
+          {authError && (
+            <div className="banner err" style={{ marginBottom: 14 }}>
+              <span>{authError}</span>
+            </div>
+          )}
+
+          <div className="field">
+            <label>{authMode === 'register' ? 'Username' : 'Username or Email'}</label>
+            <input
+              className="input"
+              value={authLogin}
+              onChange={(e) => setAuthLogin(e.target.value)}
+              placeholder={authMode === 'register' ? 'e.g. bhumith' : 'bhumith'}
+              required
+            />
+          </div>
+
+          {authMode === 'register' && (
+            <>
+              <div className="field">
+                <label>Full Name</label>
+                <input
+                  className="input"
+                  value={authName}
+                  onChange={(e) => setAuthName(e.target.value)}
+                  placeholder="D Bhumith"
+                  required
+                />
+              </div>
+              <div className="field">
+                <label>Email</label>
+                <input
+                  className="input"
+                  type="email"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="bhumith@kiksstudios.com"
+                />
+              </div>
+            </>
+          )}
+
+          <div className="field">
+            <label>Password</label>
+            <input
+              className="input"
+              type="password"
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              placeholder={authMode === 'register' ? 'Min 4 characters' : 'Enter password'}
+              required
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ width: '100%', marginBottom: 12 }}
+            disabled={busy === 'auth'}
+          >
+            {busy === 'auth'
+              ? 'Please wait...'
+              : authMode === 'register'
+                ? 'Create Team Account'
+                : authMode === 'admin'
+                  ? 'Sign In as Authorized Admin'
+                  : 'Sign In'}
+          </button>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.74rem', color: 'var(--dim)' }}>
+            <span>
+              {authMode === 'admin'
+                ? 'Only authorized admin accounts can sign in here'
+                : 'New accounts join as Member until authorized'}
+            </span>
+            <button
+              type="button"
+              style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', fontSize: '0.74rem' }}
+              onClick={() => setShowServerConfigInLogin((v) => !v)}
+            >
+              {showServerConfigInLogin ? 'Hide Server URL' : 'Server URL'}
+            </button>
+          </div>
+
+          {showServerConfigInLogin && (
+            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
+              <div className="field">
+                <label>Backend Server URL (Optional)</label>
+                <input
+                  className="input"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="Blank = current server"
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label>Cloud Team PIN (Optional)</label>
+                <input
+                  className="input"
+                  type="password"
+                  value={accessPin}
+                  onChange={(e) => setAccessPin(e.target.value)}
+                  placeholder="Only if ACCESS_PIN is set"
+                />
+              </div>
+            </div>
+          )}
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
+      {/* Mobile Sticky Top Header */}
+      <header className="mobile-topbar">
+        <div>
+          <div className="mobile-topbar-title">Kiks Outreach</div>
+        </div>
+        <div className="mobile-topbar-meta">
+          <span>
+            <span
+              className={`dot ${
+                autopilot.whatsapp?.status === 'connected' ? 'ok' : 'warn'
+              }`}
+            />
+            WA {stats.waSentToday || 0}
+          </span>
+          <span>
+            <span className={`dot ${stats.mailerReady ? 'ok' : 'warn'}`} />
+            Mail {stats.sentToday || 0}/{stats.dailyLimit || 25}
+          </span>
+        </div>
+      </header>
+
       <aside className="sidebar">
         <div>
           <div className="brand">
@@ -560,13 +1320,23 @@ export default function App() {
           <nav className="nav">
             <button
               type="button"
+              className={`nav-btn ${tab === 'home' ? 'active' : ''}`}
+              onClick={() => setTab('home')}
+            >
+              <span className="nav-left">
+                <HomeIcon size={15} /> Home
+              </span>
+            </button>
+
+            <button
+              type="button"
               className={`nav-btn ${tab === 'autopilot' ? 'active' : ''}`}
               onClick={() => setTab('autopilot')}
             >
               <span className="nav-left">
                 <Zap size={15} /> Autopilot
               </span>
-              {autopilot.running && <span className="pill drafted">LIVE</span>}
+              {autopilot.running && <span className="dot ok" style={{ marginRight: 0 }} />}
             </button>
 
             <button
@@ -592,13 +1362,26 @@ export default function App() {
 
             <button
               type="button"
+              className={`nav-btn ${tab === 'crm' ? 'active' : ''}`}
+              onClick={() => setTab('crm')}
+            >
+              <span className="nav-left">
+                <Briefcase size={15} /> Potential Clients
+              </span>
+              <span className="badge">
+                {leads.filter((l) => l.replied_at || (l.pipeline_stage && l.pipeline_stage !== 'cold')).length}
+              </span>
+            </button>
+
+            <button
+              type="button"
               className={`nav-btn ${tab === 'logs' ? 'active' : ''}`}
               onClick={() => setTab('logs')}
             >
               <span className="nav-left">
                 <Send size={15} /> Sent Log
               </span>
-              <span className="badge">{stats.sent || 0}</span>
+              <span className="badge">{logs.length || 0}</span>
             </button>
 
             <button
@@ -610,10 +1393,45 @@ export default function App() {
                 <SettingsIcon size={15} /> Settings
               </span>
             </button>
+
+            {currentUser?.role === 'admin' && (
+              <button
+                type="button"
+                className={`nav-btn ${tab === 'admin' ? 'active' : ''}`}
+                onClick={() => setTab('admin')}
+              >
+                <span className="nav-left">
+                  <Shield size={15} /> Admin
+                </span>
+                <span className="pill sent">ADMIN</span>
+              </button>
+            )}
           </nav>
         </div>
 
         <div className="sidebar-foot">
+          <div className="status-row" style={{ paddingBottom: 6, borderBottom: '1px solid var(--line)' }}>
+            <span style={{ color: 'var(--ink)', fontWeight: 600 }}>
+              {currentUser?.username} ({currentUser?.role})
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Sign out"
+              style={{
+                background: 'none',
+                border: 0,
+                color: 'var(--muted)',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: '0.7rem',
+              }}
+            >
+              <LogOut size={12} /> Logout
+            </button>
+          </div>
           <div className="status-row">
             <span>
               <span className={`dot ${stats.hasGeminiKey ? 'ok' : 'warn'}`} />
@@ -675,6 +1493,560 @@ export default function App() {
         )}
 
         {/* ============================================================
+            HOME: COMMAND CENTER / OUTREACH OVERVIEW
+           ============================================================ */}
+        {tab === 'home' && (() => {
+          const greetName = getGreetingName(currentUser);
+          const timeGreet = getTimeGreeting();
+          const emailCap = Number(stats.dailyLimit || 25);
+          const waCap = Number(stats.dailyWaLimit || 25);
+          const emailToday = Number(stats.sentToday || 0);
+          const waToday = Number(stats.waSentToday || 0);
+          const totalSentToday = emailToday + waToday;
+
+          const scoredLeads = leads.filter((l) => Number(l.fit_score) > 0);
+          const avgFit =
+            scoredLeads.length > 0
+              ? Math.round(
+                  scoredLeads.reduce((s, l) => s + Number(l.fit_score || 0), 0) /
+                    scoredLeads.length
+                )
+              : 0;
+          const highFitCount = leads.filter((l) => Number(l.fit_score) >= 80).length;
+          const skippedCount = leads.filter((l) => l.status === 'skipped').length;
+          const skippedPct =
+            leads.length > 0 ? Math.round((skippedCount / leads.length) * 100) : 0;
+          const auditedCount = leads.filter(
+            (l) => (l.audit_signals && l.audit_signals.length > 0) || l.usp_summary
+          ).length;
+
+          const activeTarget = autopilot.rotation?.current || {
+            niche: autoForm.niche || 'D2C clothing brands',
+            city: autoForm.city || 'Bengaluru',
+          };
+          const rotationList = autopilot.rotation?.all || [];
+          const scheduledFollowups =
+            (autopilot.followups?.scheduledEmail || 0) +
+            (autopilot.followups?.scheduledWa || 0);
+
+          const filteredPriority = [...leads]
+            .filter((l) => {
+              if (homeLeadFilter === 'fit80') return Number(l.fit_score) >= 80;
+              if (homeLeadFilter === 'email') return Boolean(l.primary_email);
+              if (homeLeadFilter === 'wa') return Boolean(l.primary_phone);
+              return true;
+            })
+            .sort((a, b) => Number(b.fit_score || 0) - Number(a.fit_score || 0))
+            .slice(0, 5);
+
+          const recentItems = [
+            ...(logs || []).slice(0, 5).map((row) => ({
+              dot: row.status === 'sent' ? 'ok' : 'warn',
+              title: `${row.channel === 'whatsapp' ? 'WhatsApp DM' : row.channel === 'email' ? 'Cold Email' : row.channel || 'Message'} ${row.status === 'sent' ? 'sent to' : 'logged for'} ${row.to_email}`,
+              sub: `${row.subject || ''} · ${row.sent_at || ''}`,
+            })),
+            ...(autopilot.logs || []).slice(0, 5).map((entry) => ({
+              dot: entry.level === 'ok' ? 'ok' : entry.level === 'warn' ? 'warn' : 'dim',
+              title: entry.message,
+              sub: entry.time || '',
+            })),
+          ].slice(0, 5);
+
+          return (
+            <>
+              {/* Top Active Lead Target Banner + Switcher Dropdown */}
+              <div className="home-target-bar">
+                <div className="home-target-left">
+                  <span className="dot ok" style={{ marginRight: 2 }} />
+                  <span>
+                    Active lead target: <strong>&ldquo;{activeTarget.niche}&rdquo;</strong> ({activeTarget.city})
+                  </span>
+                </div>
+                {rotationList.length > 0 && (
+                  <select
+                    className="home-target-select"
+                    value={autopilot.rotation?.currentIndex ?? 0}
+                    onChange={(e) => handleSelectLeadType(e.target.value)}
+                    disabled={busy === 'rotate'}
+                  >
+                    {rotationList.map((item, idx) => (
+                      <option key={idx} value={idx}>
+                        {item.niche} ({item.city})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {/* Command Center Header + Personalized Email-Based Greeting */}
+              <div className="page-head">
+                <div>
+                  <div className="home-greeting-kicker">
+                    <span>COMMAND CENTER</span>
+                    {greetName && (
+                      <span className="home-greeting-pill">
+                        {timeGreet}, {greetName}
+                      </span>
+                    )}
+                  </div>
+                  <h1 className="page-title" style={{ marginTop: 6, fontSize: '1.75rem' }}>
+                    Outreach Overview
+                  </h1>
+                  <p className="page-sub">
+                    Monitor high-fit Bengaluru &amp; US leads, run live site audits, and dispatch today&rsquo;s Email &amp; WhatsApp queue.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  {currentUser?.role === 'admin' && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setTab('admin')}
+                    >
+                      <Shield size={14} /> Admin Panel
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleAnalyzeAll}
+                    disabled={busy === 'analyze-all'}
+                  >
+                    {busy === 'analyze-all' ? (
+                      <RefreshCw size={14} className="spin" />
+                    ) : (
+                      <Sparkles size={14} />
+                    )}
+                    <span>{busy === 'analyze-all' ? 'Analyzing...' : 'Analyze All New'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setTab('discover')}
+                  >
+                    <Plus size={14} /> Add Leads
+                  </button>
+                </div>
+              </div>
+
+              {/* 4-Column KPI Row */}
+              <div className="home-kpi-grid">
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>REVIEW QUEUE</span>
+                    <span style={{ color: 'var(--warn)' }}>DRAFTED</span>
+                  </div>
+                  <div className="kpi-value">{leads.length}</div>
+                  <div className="kpi-foot">{highFitCount} high-fit (≥ 80) ready</div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>SENT TODAY</span>
+                    <span style={{ color: 'var(--ok)' }}>ACTIVE</span>
+                  </div>
+                  <div className="kpi-value">{totalSentToday}</div>
+                  <div className="kpi-foot">
+                    {emailToday}/{emailCap} Email · {waToday}/{waCap} WhatsApp
+                  </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>AVG ICP FIT</span>
+                    <span>GEMINI</span>
+                  </div>
+                  <div className="kpi-value">
+                    {avgFit}
+                    <span className="kpi-value-sub">/100</span>
+                  </div>
+                  <div className="kpi-foot" style={{ color: 'var(--ok)' }}>
+                    {skippedPct}% flagged low-fit saved
+                  </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-top">
+                    <span>AUDITED SITES</span>
+                    <span>LIVE</span>
+                  </div>
+                  <div className="kpi-value">{auditedCount}</div>
+                  <div className="kpi-foot">Speed, stack &amp; reels scanned</div>
+                </div>
+              </div>
+
+              {/* Quick Brand Audit & Draft Bar */}
+              <form className="card" onSubmit={handleQuickAuditUrl} style={{ marginBottom: 18 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+                  <h2 className="card-title" style={{ margin: 0 }}>Quick Brand Audit &amp; Draft</h2>
+                  <span style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--dim)' }}>
+                    Powered by Gemini AI
+                  </span>
+                </div>
+                <p className="card-desc" style={{ marginBottom: 14 }}>
+                  Drop any D2C storefront URL to run a live site audit, score ICP fit, and generate pitches immediately.
+                </p>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 220 }}
+                    value={quickAuditUrl}
+                    onChange={(e) => setQuickAuditUrl(e.target.value)}
+                    placeholder="https://brandstore.in — e.g. houseofmasaba.com"
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={busy === 'quick-audit' || !quickAuditUrl.trim()}
+                  >
+                    {busy === 'quick-audit' ? (
+                      <RefreshCw size={14} className="spin" />
+                    ) : (
+                      <Sparkles size={14} />
+                    )}
+                    <span>{busy === 'quick-audit' ? 'Auditing...' : 'Scrape & Draft'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Main 2-Column Command Workspace */}
+              <div className="home-main-grid">
+                <div>
+                  {/* Priority Leads Ready to Review */}
+                  <div className="card">
+                    <h2 className="card-title">Priority Leads Ready to Review</h2>
+                    <p className="card-desc" style={{ marginBottom: 14 }}>
+                      Sorted by ICP Fit score so you pitch best-fit D2C brands first.
+                    </p>
+
+                    <div className="chip-row" style={{ marginBottom: 12 }}>
+                      {[
+                        ['all', 'All'],
+                        ['fit80', 'Fit 80+'],
+                        ['email', 'Has Email'],
+                        ['wa', 'Has WA'],
+                      ].map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`chip ${homeLeadFilter === key ? 'active' : ''}`}
+                          onClick={() => setHomeLeadFilter(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {filteredPriority.length === 0 ? (
+                      <div style={{ padding: '26px 0', color: 'var(--muted)', fontSize: '0.86rem' }}>
+                        No leads queued yet. Drop a URL above, run <strong>Discover Leads</strong>, or launch <strong>Autopilot</strong> to populate high-fit leads.
+                      </div>
+                    ) : (
+                      <div>
+                        {filteredPriority.map((lead) => (
+                          <div key={lead.id} className="priority-row">
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <strong style={{ fontSize: '0.94rem' }}>{lead.name}</strong>
+                                {Number(lead.fit_score) > 0 && (
+                                  <span className="pill sent">FIT {lead.fit_score}/100</span>
+                                )}
+                                <span
+                                  className={`pill ${
+                                    lead.status === 'sent'
+                                      ? 'sent'
+                                      : lead.status === 'drafted'
+                                        ? 'drafted'
+                                        : ''
+                                  }`}
+                                >
+                                  {lead.status}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: '0.82rem', color: 'var(--muted)', marginTop: 4 }}>
+                                {lead.pitch_angle || lead.usp_summary || 'Ready to analyze & draft'}
+                              </div>
+                              <div style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--dim)', marginTop: 5 }}>
+                                {lead.domain}
+                                {lead.primary_email ? ` · ${lead.primary_email}` : ''}
+                                {lead.primary_phone ? ` · +${lead.primary_phone}` : ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => {
+                                setSelectedId(lead.id);
+                                setTab('queue');
+                              }}
+                            >
+                              Review Draft
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        paddingTop: 14,
+                        marginTop: 4,
+                        borderTop: '1px solid var(--line)',
+                        fontSize: '0.78rem',
+                        color: 'var(--dim)',
+                      }}
+                    >
+                      <span>
+                        Showing {filteredPriority.length} priority leads of {leads.length} queued
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTab('queue')}
+                        style={{
+                          background: 'none',
+                          border: 0,
+                          color: 'var(--ink)',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                      >
+                        Open Full Review Queue <ArrowRight size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 3 Quick Action Shortcut Cards */}
+                  <div className="home-shortcuts">
+                    <button
+                      type="button"
+                      className="shortcut-card"
+                      onClick={() => setTab('autopilot')}
+                    >
+                      <div className="kpi-top">
+                        <span style={{ color: 'var(--ok)' }}>AUTOPILOT</span>
+                        <ArrowRight size={13} />
+                      </div>
+                      <strong style={{ fontSize: '0.94rem' }}>Run Daily Batch</strong>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                        Auto-scrape, score ICP fit &amp; draft pitches for fresh leads.
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="shortcut-card"
+                      onClick={() => setTab('discover')}
+                    >
+                      <div className="kpi-top">
+                        <span>DISCOVER</span>
+                        <ArrowRight size={13} />
+                      </div>
+                      <strong style={{ fontSize: '0.94rem' }}>Find D2C Brands</strong>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                        Search Bengaluru &amp; US niches, Linktree, or startup launches.
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="shortcut-card"
+                      onClick={() => setTab('crm')}
+                    >
+                      <div className="kpi-top">
+                        <span style={{ color: 'var(--warn)' }}>FOLLOW-UPS</span>
+                        <ArrowRight size={13} />
+                      </div>
+                      <strong style={{ fontSize: '0.94rem' }}>3-Day Nudges</strong>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                        {scheduledFollowups} sent leads queued for 3-day follow-up &amp; replies.
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Right Column: Channel Readiness + Recent Activity */}
+                <div style={{ display: 'grid', gap: 18 }}>
+                  <div className="card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 className="card-title" style={{ margin: 0 }}>Channel Readiness</h2>
+                      <span style={{ fontFamily: 'var(--mono)', fontSize: '0.67rem', color: 'var(--dim)' }}>
+                        LIVE STATUS
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gap: 10 }}>
+                      <div className="channel-mini">
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '0.84rem', display: 'flex', alignItems: 'center' }}>
+                            <span className={`dot ${stats.hasGeminiKey ? 'ok' : 'warn'}`} />
+                            Gemini AI Engine
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--dim)', marginTop: 2 }}>
+                            Audit &amp; 3-angle pitch drafting
+                          </div>
+                        </div>
+                        {stats.hasGeminiKey ? (
+                          <span style={{ fontFamily: 'var(--mono)', fontSize: '0.74rem', color: 'var(--ok)' }}>
+                            Ready
+                          </span>
+                        ) : (
+                          <button type="button" className="btn btn-sm" onClick={() => setTab('settings')}>
+                            Setup
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="channel-mini">
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '0.84rem', display: 'flex', alignItems: 'center' }}>
+                            <span className={`dot ${stats.mailerReady ? 'ok' : 'warn'}`} />
+                            {stats.emailProvider === 'resend' ? 'Resend API / SMTP' : 'Gmail / SMTP'}
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--dim)', marginTop: 2 }}>
+                            {stats.mailerReady ? 'Verified sender active' : 'Configure key for Email'}
+                          </div>
+                        </div>
+                        {stats.mailerReady ? (
+                          <span style={{ fontFamily: 'var(--mono)', fontSize: '0.74rem', color: 'var(--ok)' }}>
+                            Ready
+                          </span>
+                        ) : (
+                          <button type="button" className="btn btn-sm" onClick={() => setTab('settings')}>
+                            Setup
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="channel-mini">
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '0.84rem', display: 'flex', alignItems: 'center' }}>
+                            <span
+                              className={`dot ${
+                                autopilot.whatsapp?.status === 'connected' || stats.hasWaCloud
+                                  ? 'ok'
+                                  : 'warn'
+                              }`}
+                            />
+                            WhatsApp Session
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--dim)', marginTop: 2 }}>
+                            {autopilot.whatsapp?.status === 'connected'
+                              ? `+${autopilot.whatsapp.mePhone}`
+                              : 'Scan QR to resume'}
+                          </div>
+                        </div>
+                        {autopilot.whatsapp?.status === 'connected' ? (
+                          <span style={{ fontFamily: 'var(--mono)', fontSize: '0.74rem', color: 'var(--ok)' }}>
+                            Linked
+                          </span>
+                        ) : (
+                          <button type="button" className="btn btn-sm" onClick={() => setTab('autopilot')}>
+                            Scan QR
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div style={{ marginTop: 18, display: 'grid', gap: 14 }}>
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                          <span style={{ color: 'var(--muted)' }}>Email Daily Cap</span>
+                          <span style={{ fontFamily: 'var(--mono)' }}>
+                            {emailToday} / {emailCap}
+                          </span>
+                        </div>
+                        <div className="progress-track">
+                          <div
+                            className="progress-fill"
+                            style={{
+                              width: `${Math.min(100, Math.round((emailToday / Math.max(1, emailCap)) * 100))}%`,
+                              background: 'var(--ink)',
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                          <span style={{ color: 'var(--muted)' }}>WhatsApp Daily Cap</span>
+                          <span style={{ fontFamily: 'var(--mono)', color: 'var(--ok)' }}>
+                            {waToday} / {waCap}
+                          </span>
+                        </div>
+                        <div className="progress-track">
+                          <div
+                            className="progress-fill"
+                            style={{
+                              width: `${Math.min(100, Math.round((waToday / Math.max(1, waCap)) * 100))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Recent Activity */}
+                  <div className="card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 className="card-title" style={{ margin: 0 }}>Recent Activity</h2>
+                      <button
+                        type="button"
+                        onClick={() => setTab('logs')}
+                        style={{
+                          background: 'none',
+                          border: 0,
+                          color: 'var(--muted)',
+                          fontSize: '0.76rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Sent Log →
+                      </button>
+                    </div>
+
+                    {recentItems.length === 0 ? (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--dim)', padding: '12px 0' }}>
+                        No outreach activity yet. Start Autopilot or audit a URL to see live events here.
+                      </div>
+                    ) : (
+                      <div style={{ display: 'grid', gap: 14 }}>
+                        {recentItems.map((item, idx) => (
+                          <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                            <span
+                              className={`dot ${item.dot === 'ok' ? 'ok' : item.dot === 'warn' ? 'warn' : ''}`}
+                              style={{
+                                marginTop: 6,
+                                marginRight: 0,
+                                flexShrink: 0,
+                                background: item.dot === 'dim' ? 'var(--dim)' : undefined,
+                              }}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: '0.82rem', fontWeight: 500, lineHeight: 1.35 }}>
+                                {item.title}
+                              </div>
+                              <div style={{ fontFamily: 'var(--mono)', fontSize: '0.7rem', color: 'var(--dim)', marginTop: 3 }}>
+                                {item.sub}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          );
+        })()}
+
+        {/* ============================================================
             TAB 0: FULL AUTOPILOT CONTROL ROOM
            ============================================================ */}
         {tab === 'autopilot' && (
@@ -702,7 +2074,7 @@ export default function App() {
               <form className="card" onSubmit={handleStartAutopilot}>
                 <h2 className="card-title">Autonomous Early-Stage Lead Hunter</h2>
                 <p className="card-desc">
-                  Hunts emerging brands needing websites, reels/media, or AI automation. Skips blogs &amp; agencies automatically. Email capped at 25/day; WhatsApp runs uncapped.
+                  Hunts emerging brands needing custom websites, reels/media, branding, or SEO/GEO. Skips blogs &amp; agencies automatically. Both Email and WhatsApp are strictly capped at 25/day.
                 </p>
 
                 <div className="field">
@@ -834,7 +2206,7 @@ export default function App() {
                         setAutoForm({ ...autoForm, sendWhatsApp: e.target.checked })
                       }
                     />
-                    <span>Auto-send WhatsApp DM directly (no daily cap)</span>
+                    <span>Auto-send WhatsApp DM directly (strict 25/day safety cap)</span>
                   </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                     <input
@@ -886,7 +2258,7 @@ export default function App() {
                       </span>
                     </div>
                     <p className="card-desc">
-                      Scan once with WhatsApp on your phone (Linked Devices → Link a Device). Your session stays saved locally so Autopilot sends WhatsApp DMs directly with no daily cap.
+                      Scan once with WhatsApp on your phone (Linked Devices → Link a Device). Your session stays saved locally so Autopilot sends WhatsApp DMs directly — strictly capped at 25/day to protect your number.
                     </p>
 
                     {autopilot.whatsapp?.status === 'connected' ? (
@@ -1299,6 +2671,19 @@ export default function App() {
                 )}
 
                 <div className="field">
+                  <label>Lead Source Mode (High-Intent Hunting)</label>
+                  <select
+                    className="select"
+                    value={sourceType}
+                    onChange={(e) => setSourceType(e.target.value)}
+                  >
+                    <option value="web">Early-Stage Brand Websites (Bengaluru &amp; US)</option>
+                    <option value="no_website">No-Website / Linktree / Carrd / IG Hunter</option>
+                    <option value="us_launches">Daily US Startup Launches &amp; Vibe-Coded MVPs</option>
+                  </select>
+                </div>
+
+                <div className="field">
                   <label>Niche / Target Audience</label>
                   <input
                     className="input"
@@ -1387,7 +2772,18 @@ export default function App() {
                   Inspect each brand’s USP &amp; site audit findings, polish the draft, and send via Gmail SMTP.
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {leads.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={handleClearAllLeads}
+                    disabled={busy === 'clear-leads'}
+                  >
+                    <Trash2 size={14} />
+                    <span>{busy === 'clear-leads' ? 'Clearing...' : 'Clear Queue'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn"
@@ -1499,7 +2895,29 @@ export default function App() {
                           </a>
                         </div>
 
-                        <div style={{ display: 'flex', gap: 8 }}>
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busy === `potential-${selectedLead.id}`}
+                            onClick={() => handleMarkPotentialClient(selectedLead.id)}
+                          >
+                            <Briefcase size={13} />
+                            <span>+ Potential Client</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busy === `teardown-${selectedLead.id}`}
+                            onClick={() => handleGenerateTeardown(selectedLead.id)}
+                          >
+                            <FileText size={13} />
+                            <span>
+                              {busy === `teardown-${selectedLead.id}` ? 'Building...' : '1-Click Teardown'}
+                            </span>
+                          </button>
+
                           <button
                             type="button"
                             className="btn btn-sm btn-primary"
@@ -1869,6 +3287,326 @@ export default function App() {
         )}
 
         {/* ============================================================
+            TAB 2.5: PIPELINE CRM, HOT REPLIES, TEARDOWNS & PROPOSALS
+           ============================================================ */}
+        {tab === 'crm' && (() => {
+          const crmLeads = leads.filter((l) => {
+            const st = l.pipeline_stage || 'cold';
+            if (crmFilter === 'active') return Boolean(l.replied_at) || st !== 'cold';
+            if (crmFilter === 'replied') return Boolean(l.replied_at) || st === 'replied';
+            if (crmFilter === 'all') return true;
+            return st === crmFilter;
+          });
+          const activeLead =
+            crmLeads.find((l) => l.id === selectedId) || crmLeads[0] || selectedLead || null;
+          const totalInr = leads
+            .filter((l) => (l.deal_currency || 'INR') === 'INR' && l.pipeline_stage !== 'lost')
+            .reduce((sum, l) => sum + (Number(l.deal_value) || 0), 0);
+          const totalUsd = leads
+            .filter((l) => l.deal_currency === 'USD' && l.pipeline_stage !== 'lost')
+            .reduce((sum, l) => sum + (Number(l.deal_value) || 0), 0);
+
+          return (
+            <>
+              <div className="page-head">
+                <div>
+                  <h1 className="page-title">Potential Clients</h1>
+                  <p className="page-sub">
+                    Automatically adds every client that replies on WhatsApp (and anyone you mark as potential) — reply, build teardowns, book calls, and generate proposals.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleSendDigestNow}
+                    disabled={busy === 'digest'}
+                  >
+                    <Bell size={13} />
+                    <span>{busy === 'digest' ? 'Sending...' : 'Send 9 PM Digest Now'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="chip-row" style={{ marginBottom: 16 }}>
+                <span className="badge">
+                  Hot/Warm Replies: {leads.filter((l) => l.replied_at).length}
+                </span>
+                <span className="badge">
+                  Calls Booked: {leads.filter((l) => l.pipeline_stage === 'call_booked').length}
+                </span>
+                <span className="badge">
+                  Proposals: {leads.filter((l) => l.pipeline_stage === 'proposal_sent').length}
+                </span>
+                <span className="badge">
+                  Won: {leads.filter((l) => l.pipeline_stage === 'won').length}
+                </span>
+                <span className="badge">Pipeline INR: ₹{totalInr.toLocaleString('en-IN')}</span>
+                <span className="badge">Pipeline USD: ${totalUsd.toLocaleString('en-US')}</span>
+              </div>
+
+              <div className="chip-row" style={{ marginBottom: 18 }}>
+                {[
+                  ['active', 'Active Deals & Replies'],
+                  ['replied', 'Replied'],
+                  ['call_booked', 'Call Booked'],
+                  ['proposal_sent', 'Proposal Sent'],
+                  ['won', 'Won'],
+                  ['all', 'All Leads'],
+                ].map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`chip ${crmFilter === key ? 'active' : ''}`}
+                    onClick={() => setCrmFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="queue-layout">
+                <div className="lead-list">
+                  {crmLeads.length === 0 ? (
+                    <div style={{ padding: 20, color: 'var(--muted)', fontSize: '0.84rem' }}>
+                      No leads in this stage yet. Switch filter to <strong>All Leads</strong> to move any lead into your pipeline or generate a 1-click Teardown / Proposal.
+                    </div>
+                  ) : (
+                    crmLeads.map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        className={`lead-item ${activeLead?.id === l.id ? 'active' : ''}`}
+                        onClick={() => setSelectedId(l.id)}
+                      >
+                        <div className="lead-item-top">
+                          <span className="lead-name">{l.name}</span>
+                          <span
+                            className={`pill ${
+                              l.reply_intent === 'hot' || l.pipeline_stage === 'won'
+                                ? 'sent'
+                                : l.pipeline_stage === 'call_booked' || l.pipeline_stage === 'proposal_sent'
+                                  ? 'drafted'
+                                  : ''
+                            }`}
+                          >
+                            {l.reply_intent ? l.reply_intent : l.pipeline_stage || 'cold'}
+                          </span>
+                        </div>
+                        <div className="lead-meta">
+                          {l.domain}
+                          {l.deal_value ? ` · ${l.deal_currency === 'USD' ? '$' : '₹'}${l.deal_value}` : ''}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+
+                {activeLead ? (
+                  <div style={{ display: 'grid', gap: 16 }}>
+                    {/* Incoming WhatsApp Reply & AI Assistant */}
+                    <div className="card">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                        <div>
+                          <h2 className="card-title" style={{ margin: 0 }}>
+                            {activeLead.name} {activeLead.founder_name ? `(${activeLead.founder_name})` : ''}
+                          </h2>
+                          <div style={{ fontFamily: 'var(--mono)', fontSize: '0.75rem', color: 'var(--muted)', marginTop: 3 }}>
+                            {activeLead.domain} · {activeLead.primary_phone ? `+${activeLead.primary_phone}` : 'No WA'} · {activeLead.primary_email || 'No email'}
+                          </div>
+                        </div>
+                        {activeLead.reply_intent && (
+                          <span className={`pill ${activeLead.reply_intent === 'hot' ? 'sent' : 'drafted'}`}>
+                            INTENT: {activeLead.reply_intent}
+                          </span>
+                        )}
+                      </div>
+
+                      {activeLead.last_reply_text && (
+                        <div
+                          style={{
+                            padding: 12,
+                            borderRadius: 6,
+                            border: '1px solid rgba(52, 211, 153, 0.35)',
+                            background: 'rgba(52, 211, 153, 0.06)',
+                            marginBottom: 14,
+                            fontSize: '0.86rem',
+                          }}
+                        >
+                          <div style={{ fontFamily: 'var(--mono)', fontSize: '0.68rem', color: 'var(--ok)', marginBottom: 4 }}>
+                            THEIR WHATSAPP REPLY
+                          </div>
+                          <div>"{activeLead.last_reply_text}"</div>
+                        </div>
+                      )}
+
+                      <div className="field">
+                        <label>Quick Reply / AI Suggested WhatsApp Response</label>
+                        <textarea
+                          className="textarea"
+                          rows={3}
+                          value={crmSuggestedReply}
+                          onChange={(e) => setCrmSuggestedReply(e.target.value)}
+                          placeholder="AI drafts a response with your Cal.com link automatically when they reply, or type one here..."
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={handleSendCrmReply}
+                          disabled={busy === 'crm-reply' || !activeLead.primary_phone || !crmSuggestedReply}
+                        >
+                          <MessageCircle size={13} />
+                          <span>{busy === 'crm-reply' ? 'Sending...' : 'Send WhatsApp Reply'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => handleGenerateTeardown(activeLead.id)}
+                          disabled={busy === `teardown-${activeLead.id}`}
+                        >
+                          <FileText size={13} />
+                          <span>
+                            {busy === `teardown-${activeLead.id}`
+                              ? 'Building Teardown...'
+                              : activeLead.teardown_json
+                                ? 'Regenerate Teardown PDF'
+                                : '1-Click Brand Teardown'}
+                          </span>
+                        </button>
+                        {activeLead.teardown_json && (
+                          <a
+                            className="btn btn-sm"
+                            href={`${getStoredApiBase()}/teardown/${activeLead.id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <ExternalLink size={13} /> Open Teardown
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Deal Stage, Call Reminder & 1-Click Proposal */}
+                    <div className="card">
+                      <h2 className="card-title">Deal Pipeline, Call Reminder &amp; Proposal</h2>
+                      <p className="card-desc">
+                        Set a call time (or connect Cal.com webhook) to automatically send a 1-hour WhatsApp reminder, then turn call notes into a Kiks Studios Proposal PDF.
+                      </p>
+
+                      <div className="grid-2" style={{ gap: 12 }}>
+                        <div className="field">
+                          <label>Pipeline Stage</label>
+                          <select
+                            className="select"
+                            value={crmStage}
+                            onChange={(e) => setCrmStage(e.target.value)}
+                          >
+                            <option value="cold">Cold</option>
+                            <option value="replied">Replied</option>
+                            <option value="call_booked">Call Booked</option>
+                            <option value="proposal_sent">Proposal Sent</option>
+                            <option value="won">Won</option>
+                            <option value="lost">Lost</option>
+                          </select>
+                        </div>
+
+                        <div className="field">
+                          <label>Scheduled Call (ISO / Local DateTime for 1-Hr WA Reminder)</label>
+                          <input
+                            className="input"
+                            type="datetime-local"
+                            value={crmCallAt ? crmCallAt.slice(0, 16) : ''}
+                            onChange={(e) => setCrmCallAt(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid-2" style={{ gap: 12 }}>
+                        <div className="field">
+                          <label>Deal Value</label>
+                          <input
+                            className="input"
+                            type="number"
+                            min="0"
+                            value={crmDealValue}
+                            onChange={(e) => setCrmDealValue(e.target.value)}
+                            placeholder="80000"
+                          />
+                        </div>
+                        <div className="field">
+                          <label>Currency</label>
+                          <select
+                            className="select"
+                            value={crmCurrency}
+                            onChange={(e) => setCrmCurrency(e.target.value)}
+                          >
+                            <option value="INR">INR (₹)</option>
+                            <option value="USD">USD ($)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="field">
+                        <label>15-Min Call Notes (Used to Auto-Generate Kiks Studios Proposal)</label>
+                        <textarea
+                          className="textarea"
+                          rows={4}
+                          value={crmCallNotes}
+                          onChange={(e) => setCrmCallNotes(e.target.value)}
+                          placeholder="e.g. Wants 2-week brand sprint + custom Next.js storefront + 8 monthly reels. Launch target end of month."
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={handleSaveCrm}
+                          disabled={busy === 'crm-save'}
+                        >
+                          <Check size={13} />
+                          <span>{busy === 'crm-save' ? 'Saving...' : 'Save Deal Info'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => handleGenerateProposal(activeLead.id)}
+                          disabled={busy === `proposal-${activeLead.id}`}
+                        >
+                          <Sparkles size={13} />
+                          <span>
+                            {busy === `proposal-${activeLead.id}`
+                              ? 'Generating Proposal...'
+                              : 'Generate Kiks Proposal PDF'}
+                          </span>
+                        </button>
+                        {activeLead.proposal_json && (
+                          <a
+                            className="btn btn-sm"
+                            href={`${getStoredApiBase()}/proposal/${activeLead.id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <ExternalLink size={13} /> Open Proposal
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="card" style={{ color: 'var(--muted)' }}>
+                    Select a lead on the left to manage replies, calls, teardowns, and proposals.
+                  </div>
+                )}
+              </div>
+            </>
+          );
+        })()}
+
+        {/* ============================================================
             TAB 3: SENT LOG
            ============================================================ */}
         {tab === 'logs' && (
@@ -1877,9 +3615,18 @@ export default function App() {
               <div>
                 <h1 className="page-title">Sent Log</h1>
                 <p className="page-sub">
-                  Audit trail of all outgoing emails (enforces daily rate caps and duplicate protection).
+                  Audit trail of all outgoing emails &amp; WhatsApp messages (enforces daily rate caps and duplicate protection).
                 </p>
               </div>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={handleClearAllLogs}
+                disabled={busy === 'clear-logs' || logs.length === 0}
+              >
+                <Trash2 size={14} />
+                <span>{busy === 'clear-logs' ? 'Clearing...' : 'Clear All Logs'}</span>
+              </button>
             </div>
 
             <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
@@ -1931,8 +3678,20 @@ export default function App() {
         )}
 
         {/* ============================================================
-            TAB 4: SETTINGS & STUDIO PROFILE
+            TAB 4: SETTINGS & STUDIO PROFILE (NEVER BLANK!)
            ============================================================ */}
+        {tab === 'settings' && !settings && (
+          <div className="card" style={{ textAlign: 'center', padding: 48 }}>
+            <h2 className="card-title" style={{ marginBottom: 8 }}>Loading Settings...</h2>
+            <p className="card-desc">
+              Waiting for the local Kiks Outreach API to respond.
+            </p>
+            <button type="button" className="btn btn-primary" onClick={loadAll}>
+              <RefreshCw size={14} /> Reload Settings
+            </button>
+          </div>
+        )}
+
         {tab === 'settings' && settings && (
           <>
             <div className="page-head">
@@ -2180,7 +3939,145 @@ export default function App() {
               </div>
 
               <div className="card">
-                <h2 className="card-title">KiksStudios LLP Pitch Profile</h2>
+                <h2 className="card-title">Hot-Lead Alerts, Cal.com, 9 PM Digest &amp; Shared Team Lock</h2>
+                <p className="card-desc">
+                  Instant WhatsApp alerts on hot replies, automatic 1-hour call reminders, daily 9 PM summary, and multi-teammate deduplication.
+                </p>
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>Alert &amp; Daily Digest WhatsApp Phone</label>
+                    <input
+                      className="input"
+                      value={settings.alert_whatsapp_phone || ''}
+                      onChange={(e) =>
+                        setSettings({ ...settings, alert_whatsapp_phone: e.target.value })
+                      }
+                      placeholder="e.g. 918217222301 (blank = self-chat)"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Cal.com 15-Min Booking Link</label>
+                    <input
+                      className="input"
+                      value={settings.cal_booking_url || ''}
+                      onChange={(e) =>
+                        setSettings({ ...settings, cal_booking_url: e.target.value })
+                      }
+                      placeholder="https://cal.com/shivansh-life/15min"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>Daily Digest Time (IST, 24h)</label>
+                    <input
+                      className="input"
+                      value={settings.daily_digest_time || '21:00'}
+                      onChange={(e) =>
+                        setSettings({ ...settings, daily_digest_time: e.target.value })
+                      }
+                      placeholder="21:00"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Shared Team Lead-Lock Hub URL (Optional)</label>
+                    <input
+                      className="input"
+                      value={settings.team_sync_url || ''}
+                      onChange={(e) =>
+                        setSettings({ ...settings, team_sync_url: e.target.value })
+                      }
+                      placeholder="https://your-kiks-hub.up.railway.app"
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gap: 8, marginBottom: 14, fontSize: '0.84rem' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={settings.auto_reply_hot_leads === 'true'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          auto_reply_hot_leads: e.target.checked ? 'true' : 'false',
+                        })
+                      }
+                    />
+                    <span>
+                      Auto-reply to <strong>HOT</strong> WhatsApp replies immediately with my Cal.com booking link
+                    </span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={settings.daily_digest_enabled !== 'false'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          daily_digest_enabled: e.target.checked ? 'true' : 'false',
+                        })
+                      }
+                    />
+                    <span>Send daily WhatsApp summary digest at {settings.daily_digest_time || '21:00'} IST</span>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleSendDigestNow}
+                    disabled={busy === 'digest'}
+                  >
+                    <Bell size={13} />
+                    <span>{busy === 'digest' ? 'Sending...' : 'Send Digest Now'}</span>
+                  </button>
+                  <span style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--dim)' }}>
+                    Cal.com Webhook URL: /api/webhooks/calcom
+                  </span>
+                </div>
+              </div>
+
+              <div className="card">
+                <h2 className="card-title">Mobile App &amp; Cloud Server Connection</h2>
+                <p className="card-desc">
+                  For the Android App / PWA: point to your 24/7 cloud server URL (Railway, Render, or VPS) or leave blank when running locally.
+                </p>
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>Backend Server URL</label>
+                    <input
+                      className="input"
+                      value={serverUrl}
+                      onChange={(e) => setServerUrl(e.target.value)}
+                      placeholder="Blank = same server, or https://your-app.up.railway.app"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Team Access PIN (Optional)</label>
+                    <input
+                      className="input"
+                      type="password"
+                      value={accessPin}
+                      onChange={(e) => setAccessPin(e.target.value)}
+                      placeholder="Matches server ACCESS_PIN"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleSaveConnection}
+                  disabled={busy === 'connect'}
+                >
+                  {busy === 'connect' ? 'Testing Connection...' : 'Save & Test Server Connection'}
+                </button>
+              </div>
+
+              <div className="card">
+                <h2 className="card-title">Kiks Studios Pitch Profile</h2>
                 <p className="card-desc">
                   Gemini reads this profile on every lead so every pitch matches your real services &amp; tone.
                 </p>
@@ -2205,7 +4102,345 @@ export default function App() {
             </form>
           </>
         )}
+
+        {/* ============================================================
+            TAB 5: ADMIN — TEAM USERS & ACTIVITY MONITOR
+           ============================================================ */}
+        {tab === 'admin' && currentUser?.role === 'admin' && (
+          <>
+            <div className="page-head">
+              <div>
+                <h1 className="page-title">Admin — Team &amp; Activity Monitor</h1>
+                <p className="page-sub">
+                  Manage multi-user team accounts and inspect live activity across every logged-in Kiks Studios member.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => loadAdmin(adminFilterUser)}
+                >
+                  <RefreshCw size={13} /> Refresh
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={handleAdminClearActivity}
+                >
+                  <Trash2 size={13} /> Clear Activity Log
+                </button>
+              </div>
+            </div>
+
+            <div className="chip-row" style={{ marginBottom: 18 }}>
+              <span className="badge">Total Users: {adminData.summary?.totalUsers || 0}</span>
+              <span className="badge">Active Today: {adminData.summary?.activeToday || 0}</span>
+              <span className="badge">Actions Today: {adminData.summary?.totalActionsToday || 0}</span>
+              <span className="badge">Total Logged Actions: {adminData.summary?.totalActionsAll || 0}</span>
+            </div>
+
+            <div className="grid-2" style={{ marginBottom: 20 }}>
+              {/* Create New Team Member Account */}
+              <form className="card" onSubmit={handleAdminCreateUser}>
+                <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <UserPlus size={15} /> Add Team Member
+                </h2>
+                <p className="card-desc">
+                  Create login credentials for your Kiks Studios teammates so all their actions are tracked cleanly.
+                </p>
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>Username</label>
+                    <input
+                      className="input"
+                      value={newUserForm.username}
+                      onChange={(e) => setNewUserForm({ ...newUserForm, username: e.target.value })}
+                      placeholder="bhumith"
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Full Name</label>
+                    <input
+                      className="input"
+                      value={newUserForm.name}
+                      onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })}
+                      placeholder="D Bhumith"
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="field">
+                    <label>Email</label>
+                    <input
+                      className="input"
+                      type="email"
+                      value={newUserForm.email}
+                      onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
+                      placeholder="bhumith@kiksstudios.com"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Password</label>
+                    <input
+                      className="input"
+                      type="password"
+                      value={newUserForm.password}
+                      onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                      placeholder="Min 4 chars"
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Role</label>
+                  <select
+                    className="select"
+                    value={newUserForm.role}
+                    onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
+                  >
+                    <option value="member">Team Member</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busy === 'admin-create'}
+                >
+                  <UserPlus size={14} /> Create User Account
+                </button>
+              </form>
+
+              {/* Team Members Table */}
+              <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+                <div style={{ padding: '18px 20px 10px' }}>
+                  <h2 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Users size={15} /> Logged-In &amp; Registered Users
+                  </h2>
+                </div>
+                <div className="table-scroll">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>User</th>
+                        <th>Role</th>
+                        <th>Last Login</th>
+                        <th>Activity</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(adminData.users || []).map((u) => (
+                        <tr key={u.id}>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{u.name}</div>
+                            <div style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--muted)' }}>
+                              @{u.username} {u.email ? `· ${u.email}` : ''}
+                            </div>
+                          </td>
+                          <td>
+                            <span className={`pill ${u.role === 'admin' ? 'sent' : ''}`}>
+                              {u.role}
+                            </span>
+                            {!u.active && (
+                              <span className="pill" style={{ marginLeft: 4, color: 'var(--err)' }}>
+                                disabled
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem', color: 'var(--dim)' }}>
+                            {u.last_login_at || 'Never'}
+                          </td>
+                          <td style={{ fontFamily: 'var(--mono)', fontSize: '0.72rem' }}>
+                            {u.actions_today} today · {u.total_actions} total
+                            <div style={{ color: 'var(--muted)' }}>
+                              WA: {u.wa_actions} · Mail: {u.email_actions}
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setAdminFilterUser(u.username)}
+                              >
+                                View Logs
+                              </button>
+                              {u.id !== currentUser.id && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className={`btn btn-sm ${u.role === 'admin' ? '' : 'btn-primary'}`}
+                                    disabled={busy === `admin-user-${u.id}`}
+                                    onClick={() =>
+                                      handleAdminUpdateUser(u.id, {
+                                        role: u.role === 'admin' ? 'member' : 'admin',
+                                      })
+                                    }
+                                  >
+                                    <Shield size={12} />
+                                    <span>{u.role === 'admin' ? 'Remove Admin' : 'Make Admin'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    disabled={busy === `admin-user-${u.id}`}
+                                    onClick={() =>
+                                      handleAdminUpdateUser(u.id, { active: !u.active })
+                                    }
+                                  >
+                                    {u.active ? 'Disable' : 'Enable'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-danger"
+                                    onClick={() => handleAdminDeleteUser(u.id, u.username)}
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Activity Audit Feed */}
+            <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+              <div
+                style={{
+                  padding: '16px 20px',
+                  borderBottom: '1px solid var(--line)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <h2 className="card-title" style={{ margin: 0 }}>All User Activities</h2>
+                  <p className="card-desc" style={{ margin: '4px 0 0' }}>
+                    Every login, lead search, WhatsApp/email send, Autopilot toggle, and settings change.
+                  </p>
+                </div>
+                <select
+                  className="select"
+                  style={{ width: 200 }}
+                  value={adminFilterUser}
+                  onChange={(e) => setAdminFilterUser(e.target.value)}
+                >
+                  <option value="all">All Users</option>
+                  {(adminData.users || []).map((u) => (
+                    <option key={u.id} value={u.username}>
+                      @{u.username} ({u.name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Time (UTC)</th>
+                      <th>User</th>
+                      <th>Action</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(adminData.activities || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={4} style={{ color: 'var(--muted)', padding: 28 }}>
+                          No user activity recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      adminData.activities.map((a) => (
+                        <tr key={a.id}>
+                          <td style={{ fontFamily: 'var(--mono)', fontSize: '0.73rem', color: 'var(--dim)' }}>
+                            {a.created_at}
+                          </td>
+                          <td style={{ fontFamily: 'var(--mono)', fontSize: '0.78rem', fontWeight: 600 }}>
+                            @{a.username}
+                          </td>
+                          <td>
+                            <span
+                              className={`pill ${
+                                a.action.includes('SEND') || a.action === 'LOGIN'
+                                  ? 'sent'
+                                  : a.action.includes('CLEAR') || a.action.includes('DELETE')
+                                    ? 'drafted'
+                                    : ''
+                              }`}
+                            >
+                              {a.action}
+                            </span>
+                          </td>
+                          <td style={{ color: 'var(--muted)' }}>{a.details}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
       </main>
+
+      {/* Mobile Native Bottom Navigation Bar */}
+      <nav className="mobile-bottom-nav" aria-label="Primary navigation">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'home' ? 'active' : ''}`}
+          onClick={() => setTab('home')}
+        >
+          <HomeIcon size={18} />
+          <span>Home</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'autopilot' ? 'active' : ''}`}
+          onClick={() => setTab('autopilot')}
+        >
+          {autopilot.running && <span className="mobile-nav-dot" />}
+          <Zap size={18} />
+          <span>Autopilot</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'queue' ? 'active' : ''}`}
+          onClick={() => setTab('queue')}
+        >
+          <Inbox size={18} />
+          <span>Queue</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'crm' ? 'active' : ''}`}
+          onClick={() => setTab('crm')}
+        >
+          <Briefcase size={18} />
+          <span>Clients</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'settings' ? 'active' : ''}`}
+          onClick={() => setTab('settings')}
+        >
+          <SettingsIcon size={18} />
+          <span>Settings</span>
+        </button>
+      </nav>
     </div>
   );
 }

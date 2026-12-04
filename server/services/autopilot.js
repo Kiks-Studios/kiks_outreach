@@ -12,22 +12,36 @@ import { generatePitchWithGemini } from './gemini.js';
 import { sendLeadEmail } from './mailer.js';
 import { sendWhatsAppDirect, getWhatsAppStatus, onWhatsAppConnected } from './whatsapp.js';
 import { getFollowUpStats, runDueFollowUps } from './followups.js';
+import { verifyEmailDeliverable } from './verifier.js';
+import { checkAndClaimForTeam } from './teamSync.js';
 
 const ROTATE_EVERY_WA = 100;
 
 const LEAD_TYPE_ROTATION = [
   { niche: 'D2C clothing brands', city: 'Bengaluru' },
+  { niche: 'independent clothing & streetwear brands', city: 'New York, USA' },
   { niche: 'homegrown skincare brands', city: 'Bengaluru' },
+  { niche: 'indie skincare & beauty brands', city: 'Los Angeles, USA' },
   { niche: 'boutique cafes & coffee roasters', city: 'Bengaluru' },
+  { niche: 'specialty coffee roasters & beverage brands', city: 'Austin, USA' },
   { niche: 'independent jewelry labels', city: 'Bengaluru' },
+  { niche: 'early stage SaaS & AI startups', city: 'San Francisco, USA' },
   { niche: 'interior design & architecture studios', city: 'Bengaluru' },
-  { niche: 'new streetwear & sneaker brands', city: 'Mumbai' },
+  { niche: 'modern home decor & ceramics brands', city: 'Brooklyn, USA' },
   { niche: 'boutique fitness & pilates studios', city: 'Bengaluru' },
-  { niche: 'artisan food & beverage D2C startups', city: 'Mumbai' },
-  { niche: 'luxury home decor & ceramics brands', city: 'Delhi' },
+  { niche: 'emerging wellness & supplement brands', city: 'Miami, USA' },
   { niche: 'new eyewear & accessories brands', city: 'Hyderabad' },
-  { niche: 'emerging wellness & supplement brands', city: 'Bengaluru' },
-  { niche: 'creative events & music festivals', city: 'Bengaluru' },
+  { niche: 'artisan food & CPG startups', city: 'Chicago, USA' },
+];
+
+const US_CITIES = [
+  'New York, USA',
+  'Los Angeles, USA',
+  'San Francisco, USA',
+  'Austin, USA',
+  'Brooklyn, USA',
+  'Miami, USA',
+  'Chicago, USA',
 ];
 
 function getTotalWaSentAllTime() {
@@ -68,6 +82,23 @@ export function advanceLeadTypeManually() {
   runtime.config.city = rot.current.city;
   updateSettings({ autopilot_config: JSON.stringify(runtime.config) });
   log('ok', `Lead type switched -> "${rot.current.niche}" (${rot.current.city})`);
+  return getAutopilotState();
+}
+
+export function selectLeadTypeIndex(index) {
+  const idx = Number(index);
+  if (!Number.isFinite(idx) || idx < 0 || idx >= LEAD_TYPE_ROTATION.length) {
+    return getAutopilotState();
+  }
+  const totalWaSent = getTotalWaSentAllTime();
+  const bucket = Math.floor(totalWaSent / ROTATE_EVERY_WA);
+  const newOffset = ((idx - bucket) % LEAD_TYPE_ROTATION.length + LEAD_TYPE_ROTATION.length) % LEAD_TYPE_ROTATION.length;
+  updateSettings({ rotation_offset: String(newOffset) });
+  const chosen = LEAD_TYPE_ROTATION[idx];
+  runtime.config.niche = chosen.niche;
+  runtime.config.city = chosen.city;
+  updateSettings({ autopilot_config: JSON.stringify(runtime.config) });
+  log('ok', `Active lead target selected -> "${chosen.niche}" (${chosen.city})`);
   return getAutopilotState();
 }
 
@@ -255,6 +286,22 @@ export function runEmailAutopilotBatch() {
           .get(row.primary_email);
         if (alreadyEmailed) continue;
 
+        const mxCheck = await verifyEmailDeliverable(row.primary_email);
+        if (!mxCheck.ok) {
+          log('warn', `MX VERIFIER SKIPPED ${row.primary_email} — ${mxCheck.reason}`);
+          continue;
+        }
+
+        const teamLock = await checkAndClaimForTeam({
+          domain: row.domain,
+          email: row.primary_email,
+          phone: row.primary_phone,
+        });
+        if (!teamLock.allowed) {
+          log('warn', `TEAM LOCK SKIPPED ${row.domain} — already claimed by ${teamLock.claimedBy}`);
+          continue;
+        }
+
         try {
           const info = await sendLeadEmail({
             settings,
@@ -396,7 +443,7 @@ async function runAutopilotLoop() {
 
   log(
     'info',
-    `Autopilot launched (${cfg.continuous ? 'CONTINUOUS HUNTER' : 'SINGLE RUN'}) — Min ICP Fit: ${cfg.minFitScore}/100 | Email cap: 25/day | WhatsApp: UNLIMITED`
+    `Autopilot launched (${cfg.continuous ? 'CONTINUOUS HUNTER' : 'SINGLE RUN'}) — Min ICP Fit: ${cfg.minFitScore}/100 | Email cap: 25/day | WhatsApp cap: 25/day`
   );
 
   while (!runtime.abort) {
@@ -450,9 +497,25 @@ async function runAutopilotLoop() {
     }
 
     const activeNiche = (runtime.config.niche || rot.current.niche).trim();
-    const activeCity = (runtime.config.city || rot.current.city).trim();
+    const configuredCity = (runtime.config.city || rot.current.city).trim();
+    // Hunt BOTH Bengaluru/India AND US clients by alternating odd/even rounds when in Continuous Mode
+    const isUsConfigured = /\b(usa|united states|new york|los angeles|san francisco|austin|brooklyn|miami|chicago)\b/i.test(configuredCity);
+    const activeCity =
+      cfg.continuous && runtime.round % 2 === 0
+        ? isUsConfigured
+          ? 'Bengaluru'
+          : US_CITIES[Math.floor(runtime.round / 2) % US_CITIES.length]
+        : configuredCity;
 
-    runtime.phase = `Round ${runtime.round}: hunting "${activeNiche}" in ${activeCity} (${rot.progressInCurrent}/100 WA in niche)`;
+    // Rotate discovery mode occasionally (every 3rd round hunts No-Website/Linktree or US Launches!)
+    const sourceType =
+      cfg.continuous && runtime.round % 3 === 0
+        ? runtime.round % 6 === 0
+          ? 'us_launches'
+          : 'no_website'
+        : 'web';
+
+    runtime.phase = `Round ${runtime.round} [${sourceType}]: hunting "${activeNiche}" in ${activeCity} (${rot.progressInCurrent}/100 WA in niche)`;
     const targetIds = new Set();
 
     // 1. Discover fresh early-stage brands
@@ -463,11 +526,12 @@ async function runAutopilotLoop() {
         limit: cfg.limit,
         serperApiKey: settings.serper_api_key,
         queryIndex: runtime.queryCursor++,
+        sourceType,
       });
 
       const insert = db.prepare(`
-        INSERT OR IGNORE INTO leads (name, website, domain, niche, city, raw_excerpt, status)
-        VALUES (?, ?, ?, ?, ?, ?, 'discovered')
+        INSERT OR IGNORE INTO leads (name, website, domain, niche, city, raw_excerpt, source_type, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'discovered')
       `);
 
       let newCount = 0;
@@ -478,7 +542,8 @@ async function runAutopilotLoop() {
           item.domain,
           activeNiche,
           activeCity,
-          item.snippet
+          item.snippet,
+          sourceType
         );
         if (res.changes > 0) newCount++;
         const row = db.prepare('SELECT id, status, whatsapp_sent_at FROM leads WHERE website = ?').get(item.website);
@@ -625,7 +690,19 @@ async function runAutopilotLoop() {
       if (runtime.abort) break;
       let didSendAny = false;
 
-      // 3b. Auto-send Email (strict 25/day spam-protection cap!)
+      // Team Lead Lock: ensure no other Kiks Studios teammate already contacted this domain/email/phone
+      const claimCheck = await checkAndClaimForTeam({
+        domain: lead.domain,
+        email: lead.primary_email,
+        phone: lead.primary_phone,
+      });
+      if (!claimCheck.allowed) {
+        runtime.stats.skipped++;
+        log('warn', `TEAM LOCK SKIPPED ${lead.domain} — already claimed by ${claimCheck.claimedBy}`);
+        continue;
+      }
+
+      // 3b. Auto-send Email (strict 25/day spam-protection cap + Pre-send MX Verifier!)
       const canTryEmail =
         cfg.sendEmail &&
         emailConfigured &&
@@ -651,39 +728,45 @@ async function runAutopilotLoop() {
             `Email daily cap reached (${sentToday}/${dailyEmailCap}) — pausing emails today to avoid spam; continuing WhatsApp.`
           );
         } else {
-          try {
-            const info = await sendLeadEmail({
-              settings,
-              to: lead.primary_email,
-              subject: lead.subject,
-              body: lead.body,
-            });
-            db.prepare(
-              `INSERT INTO send_log (lead_id, channel, to_email, subject, status, message_id)
-               VALUES (?, 'email', ?, ?, 'sent', ?)`
-            ).run(id, lead.primary_email, lead.subject, info.messageId);
-            db.prepare(
-              `UPDATE leads SET status = 'sent', sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
-            ).run(id);
-            runtime.stats.emailsSent++;
-            runtime.lastEmailError = '';
-            didSendAny = true;
-            log('ok', `EMAIL SENT (${sentToday + 1}/${dailyEmailCap}) -> ${lead.primary_email}`);
-          } catch (err) {
-            runtime.lastEmailError = err.message;
-            db.prepare(
-              `INSERT INTO send_log (lead_id, channel, to_email, subject, status, error)
-               VALUES (?, 'email', ?, ?, 'failed', ?)`
-            ).run(id, lead.primary_email, lead.subject, err.message);
-            runtime.stats.errors++;
-            if (/not verified|verify a domain|testing emails/i.test(err.message)) {
-              runtime.emailBackoffUntil = Date.now() + 10 * 60 * 1000;
-              log(
-                'warn',
-                `Resend domain verification still pending — auto-pausing email retries for 10 min while continuing WhatsApp.`
-              );
-            } else {
-              log('err', `Email failed (${lead.primary_email}): ${err.message}`);
+          const mxCheck = await verifyEmailDeliverable(lead.primary_email);
+          if (!mxCheck.ok) {
+            runtime.stats.skipped++;
+            log('warn', `MX VERIFIER SKIPPED ${lead.primary_email} — ${mxCheck.reason}`);
+          } else {
+            try {
+              const info = await sendLeadEmail({
+                settings,
+                to: lead.primary_email,
+                subject: lead.subject,
+                body: lead.body,
+              });
+              db.prepare(
+                `INSERT INTO send_log (lead_id, channel, to_email, subject, status, message_id)
+                 VALUES (?, 'email', ?, ?, 'sent', ?)`
+              ).run(id, lead.primary_email, lead.subject, info.messageId);
+              db.prepare(
+                `UPDATE leads SET status = 'sent', sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+              ).run(id);
+              runtime.stats.emailsSent++;
+              runtime.lastEmailError = '';
+              didSendAny = true;
+              log('ok', `EMAIL SENT (${sentToday + 1}/${dailyEmailCap}) -> ${lead.primary_email}`);
+            } catch (err) {
+              runtime.lastEmailError = err.message;
+              db.prepare(
+                `INSERT INTO send_log (lead_id, channel, to_email, subject, status, error)
+                 VALUES (?, 'email', ?, ?, 'failed', ?)`
+              ).run(id, lead.primary_email, lead.subject, err.message);
+              runtime.stats.errors++;
+              if (/not verified|verify a domain|testing emails/i.test(err.message)) {
+                runtime.emailBackoffUntil = Date.now() + 10 * 60 * 1000;
+                log(
+                  'warn',
+                  `Resend domain verification still pending — auto-pausing email retries for 10 min while continuing WhatsApp.`
+                );
+              } else {
+                log('err', `Email failed (${lead.primary_email}): ${err.message}`);
+              }
             }
           }
         }
@@ -691,7 +774,7 @@ async function runAutopilotLoop() {
 
       if (runtime.abort) break;
 
-      // 3c. Auto-send WhatsApp DM (NO daily cap when daily_wa_limit == 0!)
+      // 3c. Auto-send WhatsApp DM (strict 25/day safety cap!)
       const liveWaNow = getWhatsAppStatus();
       const canTryWa =
         cfg.sendWhatsApp &&
@@ -700,7 +783,7 @@ async function runAutopilotLoop() {
         lead.whatsapp_message;
 
       if (canTryWa) {
-        const waCap = Number(settings.daily_wa_limit || 0); // 0 = unlimited
+        const waCap = Number(settings.daily_wa_limit || 25);
         const waToday = getWaSentTodayCount();
         const waTarget = `+${lead.primary_phone}`;
         const alreadyWa = db
@@ -710,7 +793,7 @@ async function runAutopilotLoop() {
         if (alreadyWa) {
           runtime.stats.skipped++;
         } else if (waCap > 0 && waToday >= waCap) {
-          log('warn', `WhatsApp daily cap reached (${waToday}/${waCap}).`);
+          log('warn', `WhatsApp daily cap reached (${waToday}/${waCap}) — pausing WhatsApp sends until tomorrow.`);
         } else {
           try {
             const info = await sendWhatsAppDirect({

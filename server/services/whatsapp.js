@@ -1,7 +1,6 @@
-import { db } from '../db.js';
+import { db, DATA_DIR } from '../db.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import makeWASocket, {
@@ -10,8 +9,7 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const AUTH_DIR = path.join(__dirname, '..', '..', 'wa_auth');
+const AUTH_DIR = path.join(DATA_DIR, 'wa_auth');
 
 const state = {
   status: 'disconnected', // disconnected | connecting | qr | connected
@@ -24,10 +22,16 @@ const state = {
 };
 
 const openListeners = new Set();
+const replyListeners = new Set();
 
 export function onWhatsAppConnected(fn) {
   openListeners.add(fn);
   return () => openListeners.delete(fn);
+}
+
+export function onWhatsAppIncomingReply(fn) {
+  replyListeners.add(fn);
+  return () => replyListeners.delete(fn);
 }
 
 /** Normalize Indian or international phone numbers into clean WhatsApp digits */
@@ -103,18 +107,33 @@ export async function connectWhatsApp() {
 
   sock.ev.on('creds.update', saveCreds);
 
-  // Auto-detect incoming replies from contacted leads so 3-day follow-ups stop automatically
+  // Auto-detect incoming replies from contacted leads -> stop 3-day follow-ups & trigger AI reply triage
   sock.ev.on('messages.upsert', ({ messages }) => {
     for (const msg of messages || []) {
       if (!msg?.key || msg.key.fromMe) continue;
       const remote = String(msg.key.remoteJid || '');
       if (!remote.endsWith('@s.whatsapp.net')) continue;
       const digits = remote.split('@')[0].replace(/\D+/g, '');
+      const text =
+        msg.message?.conversation ||
+        msg.message?.extendedTextMessage?.text ||
+        msg.message?.imageMessage?.caption ||
+        msg.message?.videoMessage?.caption ||
+        '';
       if (digits.length >= 10) {
         db.prepare(
           `UPDATE leads SET replied_at = datetime('now'), updated_at = datetime('now')
            WHERE primary_phone = ? AND replied_at = ''`
         ).run(digits);
+        if (text.trim()) {
+          for (const fn of replyListeners) {
+            try {
+              Promise.resolve(fn({ phoneDigits: digits, messageText: text.trim() })).catch(() => {});
+            } catch {
+              // ignore listener errors
+            }
+          }
+        }
       }
     }
   });

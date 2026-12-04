@@ -6,6 +6,7 @@ import {
 } from '../db.js';
 import { sendLeadEmail } from './mailer.js';
 import { sendWhatsAppDirect, getWhatsAppStatus } from './whatsapp.js';
+import { verifyEmailDeliverable } from './verifier.js';
 
 let running = false;
 let schedulerTimer = null;
@@ -122,7 +123,7 @@ export async function runDueFollowUps({ onLog } = {}) {
         .all(modifier);
 
       for (const lead of dueWaLeads) {
-        const waCap = Number(settings.daily_wa_limit || 0);
+        const waCap = Number(settings.daily_wa_limit || 25);
         const waToday = getWaSentTodayCount();
         if (waCap > 0 && waToday >= waCap) break;
 
@@ -182,6 +183,12 @@ export async function runDueFollowUps({ onLog } = {}) {
         if (sentToday >= emailCap) {
           emit('warn', `Email daily cap reached (${sentToday}/${emailCap}) — postponing remaining 3-day email follow-ups to tomorrow.`);
           break;
+        }
+
+        const mxCheck = await verifyEmailDeliverable(lead.primary_email);
+        if (!mxCheck.ok) {
+          emit('warn', `Skipping 3-day email follow-up (${lead.primary_email}): ${mxCheck.reason}`);
+          continue;
         }
 
         const subject = lead.subject.startsWith('Re:') ? lead.subject : `Re: ${lead.subject}`;

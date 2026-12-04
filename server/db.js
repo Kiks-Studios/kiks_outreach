@@ -1,9 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DB_PATH = path.join(__dirname, '..', 'kiks_outreach.db');
+export const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, '..');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_PATH = path.join(DATA_DIR, 'kiks_outreach.db');
 
 export const db = new DatabaseSync(DB_PATH);
 
@@ -76,7 +81,56 @@ ensureColumn('leads', 'replied_at', "TEXT DEFAULT ''");
 ensureColumn('leads', 'fit_score', 'INTEGER DEFAULT 0');
 ensureColumn('leads', 'fit_reason', "TEXT DEFAULT ''");
 ensureColumn('leads', 'founder_name', "TEXT DEFAULT ''");
+ensureColumn('leads', 'source_type', "TEXT DEFAULT 'web'");
+ensureColumn('leads', 'last_reply_text', "TEXT DEFAULT ''");
+ensureColumn('leads', 'reply_intent', "TEXT DEFAULT ''");
+ensureColumn('leads', 'suggested_reply', "TEXT DEFAULT ''");
+ensureColumn('leads', 'pipeline_stage', "TEXT DEFAULT 'cold'");
+ensureColumn('leads', 'deal_value', 'INTEGER DEFAULT 0');
+ensureColumn('leads', 'deal_currency', "TEXT DEFAULT 'INR'");
+ensureColumn('leads', 'call_at', "TEXT DEFAULT ''");
+ensureColumn('leads', 'call_notes', "TEXT DEFAULT ''");
+ensureColumn('leads', 'call_reminder_sent_at', "TEXT DEFAULT ''");
+ensureColumn('leads', 'teardown_json', "TEXT DEFAULT ''");
+ensureColumn('leads', 'proposal_json', "TEXT DEFAULT ''");
 ensureColumn('send_log', 'channel', "TEXT DEFAULT 'email'");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS team_claims (
+    claim_key TEXT PRIMARY KEY,
+    claimed_by TEXT NOT NULL,
+    claimed_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    email TEXT DEFAULT '',
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    active INTEGER NOT NULL DEFAULT 1,
+    last_login_at TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS user_activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    username TEXT NOT NULL,
+    action TEXT NOT NULL,
+    details TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+`);
 
 const DEFAULT_STUDIO_PROFILE = `Kiks Studios (www.kiksstudios.com) — founder-led media, design, development & AI studio ("One studio for everything you put out").
 Positioning: "We shoot it, brand it, build it, then automate what happens after." Same small team handles the shoot, the brand, the build, and the feed so nothing gets lost between vendors. Clients can book just one piece (e.g. a brand sprint, a website, or monthly reels) or the full stack.
@@ -105,11 +159,19 @@ const DEFAULT_SETTINGS = {
   reply_to_email: process.env.REPLY_TO_EMAIL || 'bhumith@kiksstudios.com',
   sender_name: process.env.SENDER_NAME || 'D Bhumith',
   daily_send_limit: process.env.DAILY_SEND_LIMIT || '25',
-  daily_wa_limit: process.env.DAILY_WA_LIMIT || '0', // 0 = Unlimited WhatsApp
+  daily_wa_limit: process.env.DAILY_WA_LIMIT || '25',
   followup_days: process.env.FOLLOWUP_DAYS || '3',
   auto_followup_enabled: process.env.AUTO_FOLLOWUP_ENABLED || 'true',
   autopilot_enabled: process.env.AUTOPILOT_ENABLED || 'true',
   autopilot_config: '',
+  cal_booking_url: process.env.CAL_BOOKING_URL || 'https://cal.com/shivansh-life/15min',
+  alert_whatsapp_phone: process.env.ALERT_WHATSAPP_PHONE || '',
+  auto_reply_hot_leads: process.env.AUTO_REPLY_HOT_LEADS || 'false',
+  daily_digest_enabled: process.env.DAILY_DIGEST_ENABLED || 'true',
+  daily_digest_time: process.env.DAILY_DIGEST_TIME || '21:00',
+  last_digest_date: '',
+  team_sync_url: process.env.TEAM_SYNC_URL || '',
+  team_sync_pin: process.env.TEAM_SYNC_PIN || '',
   wa_phone_number_id: process.env.WA_PHONE_NUMBER_ID || '',
   wa_access_token: process.env.WA_ACCESS_TOKEN || '',
   studio_profile: DEFAULT_STUDIO_PROFILE,
@@ -128,9 +190,9 @@ db.prepare(
    WHERE key = 'gemini_model' AND value IN ('gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-pro')`
 ).run();
 
-// Remove WhatsApp daily cap (0 = unlimited) if still on old default 15
+// Enforce 25/day WhatsApp safety cap if still on old unlimited (0) or 15 default
 db.prepare(
-  `UPDATE settings SET value = '0' WHERE key = 'daily_wa_limit' AND value = '15'`
+  `UPDATE settings SET value = '25' WHERE key = 'daily_wa_limit' AND value IN ('0', '15', '')`
 ).run();
 
 // Upgrade older short studio_profile to the full kiksstudios.com-verified services profile
